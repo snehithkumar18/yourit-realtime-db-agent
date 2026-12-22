@@ -9,29 +9,61 @@
 
 ```mermaid
 flowchart TD
-    B1["Block 1: XSS-Safe Chat UI and Mutator - port 8001"] --> B2["Block 2: FastAPI Auth, Budgets and SSE Server"]
-    B1 -- "Live DB Mutator - DEMO_MODE only" --> DB[("Live Database\nSQLite WAL or Postgres RLS")]
-    B2 -- "cache hit - 0 LLM tokens" --> B8["Block 8: Grounding Verifier, Escalation and Audit"]
-    B2 -- "cache miss" --> B3["Block 3: Token-Aware Gatekeeper and Question PII Redactor"]
+    USER(["USER ENTERS QUESTION HERE<br/>Plain English Query + Bearer Token"]) --> B1
 
+    subgraph S1 ["Step 1-2: Front Desk & Auth Gateway"]
+        direction TB
+        B1["Block 1: XSS-Safe Chat UI (static/index.html, port 8001)"]
+        B2["Block 2: FastAPI Auth (JWT / API Key), Budgets, Concurrency & LRU Cache"]
+        B1 --> B2
+    end
+
+    subgraph S2 ["Step 3-4: Pre-Flight PII & Schema Guard"]
+        direction TB
+        B3["Block 3: Token-Aware Gatekeeper & Question PII Redactor"]
+        B4["Block 4: Fail-Closed Metadata & Approved-Column Allowlist"]
+        CFG[("config/policies.json")] --> B4
+        B3 -- "allowed" --> B4
+    end
+
+    subgraph S3 ["Step 5-6: AI SQL Translation & AST Inspector"]
+        direction TB
+        B5["Block 5: Guarded SQL Generator (Gemini 2.5 Flash / Groq)"]
+        B6["Block 6: Dialect-Aware sqlglot AST Validator & Scope Rewriter"]
+        B5 --> B6
+        B6 -- "syntax retry (max 2)" --> B5
+    end
+
+    subgraph S4 ["Step 7: Live Database Execution"]
+        direction TB
+        B7["Block 7: Unified DatabaseAdapter (Read-Only + Real Timeouts)"]
+        DB[("Live Database<br/>SQLite WAL or Postgres RLS")]
+        B7 <-- "read-only SELECT (max 50 rows)" --> DB
+    end
+
+    subgraph S5 ["Step 8: Grounding, Escalation & Audit"]
+        direction TB
+        B8["Block 8: Grounding Verifier, Escalation & Audit Logger"]
+        ADB[("Audit & Escalation DB<br/>db_agent_audit.db")]
+        WH["Team Webhook"]
+        B8 -- "SHA-256 hash, cost & escalation" --> ADB
+        B8 -- "out-of-scope alert" --> WH
+    end
+
+    B2 -- "cache miss" --> B3
+    B2 -- "cache hit (0 LLM tokens)" --> B8
     B3 -- "blocked" --> B8
-    B3 -- "allowed" --> B4["Block 4: Fail-Closed Metadata and Approved-Column Allowlist"]
-    CFG["config/policies.json"] --> B4
-    B4 <-- "read approved tables and columns" --> DB
-
+    B4 -- "schema ready" --> B5
     B4 -- "no authorized tables" --> B8
-    B4 -- "schema ready" --> B5["Block 5: Guarded SQL Generator - Gemini 2.5 Flash or Groq"]
-
-    B5 --> B6["Block 6: Dialect-Aware sqlglot AST Validator and Rewriter"]
-    B6 -- "syntax retry max 2" --> B5
-    B6 -- "access or scope denied" --> B8
-    B6 -- "validated" --> B7["Block 7: Unified DatabaseAdapter - Read-Only and Real Timeouts"]
-    B7 <-- "read-only SELECT and capped rows" --> DB
-
+    B4 <-- "introspect live schema" --> DB
+    B6 -- "validated SQL" --> B7
+    B6 -- "scope / PII denied" --> B8
     B7 -- "schema drift retry" --> B5
-    B7 -- "rows returned" --> B8
-    B8 -- "save SHA-256 hash, escalations and cost" --> ADB[("Audit and Escalation DB\ndb_agent_audit.db")]
-    B8 -- "out-of-scope webhook" --> WH["Team Webhook"]
+    B7 -- "sanitized rows" --> B8
+    B8 --> OUT(["Verified Plain-English Answer + Safe SQL Returned to User"])
+
+    style USER fill:#1d4ed8,stroke:#93c5fd,color:#ffffff,stroke-width:2px
+    style OUT fill:#065f46,stroke:#6ee7b7,color:#ffffff,stroke-width:2px
 ```
 
 ---

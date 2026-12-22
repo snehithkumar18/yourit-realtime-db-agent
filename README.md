@@ -44,7 +44,8 @@ curl -X POST http://127.0.0.1:8001/api/chat/stream \
 pytest -v
 ```
 
-## Supabase OSHA Tracker POC (Role-Based Access)
+## Supabase OSHA Tracker POC (3-Tier Role-Based Access)
 When connected to **Supabase (PostgreSQL)** via `DATABASE_URL` + `PG_REDACTOR_URL` using the restricted `agent_ro` (`NOSUPERUSER NOBYPASSRLS`, `SELECT`-only) role:
-- **`osha_standard_user`:** Accesses 10 operational OSHA tables & views (`establishments`, `departments`, `osha_300a_summaries`, `corrective_actions`, `osha_incidents`, `chemical_inventory`, `site_inspections`, `safety_training_records`, `v_osha_300_public`, `v_corrective_actions_public`). `employees`, `privacy_case_registry`, `employee_compensation_payroll`, `employee_medical_records`, and `witness_statements` are blocked at both the API/AST layer and PostgreSQL RLS. Free-text `injury_description` values are automatically PII-redacted (`[REDACTED_NAME]`, `[REDACTED_PHONE]`).
-- **`osha_hr_admin`:** Accesses all 16 OSHA tables & views via `app.tenant_id = 'osha_hr_admin'` RLS, with `ssn_encrypted_or_raw` masked as `***-**-XXXX` and all write operations (`DELETE`/`UPDATE`/`DROP`) blocked.
+- **`osha_standard_user` (Normal Employee):** Accesses 10 operational OSHA tables & views (`establishments`, `departments` without budget, `osha_300a_summaries`, `corrective_actions`, `osha_incidents`, `chemical_inventory`, `site_inspections`, `safety_training_records`, `v_osha_300_public`, `v_corrective_actions_public`). `employees`, `privacy_case_registry`, payroll, medical records, and witness statements are blocked at both the API/AST layer and PostgreSQL RLS. Free-text `injury_description` values are automatically PII-redacted (`[REDACTED_NAME]`, `[REDACTED_PHONE]`).
+- **`osha_manager` (Manager):** Accesses 11 tables/views — adds `departments.budget_annual_usd` and work-only `employees` columns (`employee_code`, `full_name`, `job_title`, `department`, `hire_date`), while keeping personal PII (`ssn`, `home_address`, `phone_number`, `personal_email`, `date_of_birth`), payroll, medical records, witness statements, and `privacy_case_registry` strictly blocked.
+- **`osha_hr_admin` (Top Management / HR Admin):** Accesses all 16 OSHA tables & views via `app.tenant_id = 'osha_hr_admin'` RLS, with `ssn_encrypted_or_raw` masked as `***-**-XXXX` and all write operations (`DELETE`/`UPDATE`/`DROP`) blocked.

@@ -12,8 +12,9 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Any, Deque, Dict, Set
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
@@ -35,6 +36,10 @@ _background_tasks: Set[asyncio.Task[Any]] = set()
 _RATE_WINDOW_SEC = 60.0
 _RATE_MAX_REQ = 20
 _principal_hits: Dict[str, Deque[float]] = defaultdict(deque)
+_inflight_by_tenant: Dict[str, int] = defaultdict(int)
+_MAX_INFLIGHT_PER_TENANT = 4
+_DAILY_TOKEN_BUDGET = 200_000
+_METRICS: Dict[str, int] = defaultdict(int)
 
 
 @asynccontextmanager
@@ -50,7 +55,46 @@ async def lifespan(_app: FastAPI):
             await _agent.close()
 
 
-app = FastAPI(title="YourIT Real-Time Multi-Tenant DB Agent", version="1.2.0", lifespan=lifespan)
+app = FastAPI(title="YourIT Real-Time Multi-Tenant DB Agent", version="1.3.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'"
+    )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.get("/healthz")
+async def healthz() -> JSONResponse:
+    return JSONResponse({"status": "ok"})
+
+
+@app.get("/readyz")
+async def readyz() -> JSONResponse:
+    try:
+        agent = _get_agent()
+        await agent.db.introspect("chennai_hotels")
+        if not settings.gemini_api_key and not settings.groq_api_key:
+            return JSONResponse({"status": "not_ready"}, status_code=503)
+        return JSONResponse({"status": "ready"})
+    except Exception:
+        return JSONResponse({"status": "not_ready"}, status_code=503)
+
+
+@app.get("/metrics")
+async def metrics() -> PlainTextResponse:
+    lines = [
+        "# TYPE yourit_requests_total counter",
+        *(f'yourit_metric_total{{name="{k}"}} {v}' for k, v in sorted(_METRICS.items())),
+    ]
+    return PlainTextResponse("\n".join(lines) + "\n")
 
 
 def _get_agent() -> RealtimeDBAgent:
@@ -190,27 +234,24 @@ async def demo_mutate(
         conn.close()
 
 
-@app.post("/api/tts")
-async def text_to_speech(
-    req: TTSRequest, principal: Principal = Depends(require_principal)
-) -> Response:
-    """Server-side neural TTS via edge-tts (AgentBharat pattern)."""
-    _ = principal
-    import edge_tts
-
-    communicate = edge_tts.Communicate(req.text[:800], voice="en-IN-NeerjaNeural")
-    audio_bytes = bytearray()
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            audio_bytes.extend(chunk["data"])
-    return Response(content=bytes(audio_bytes), media_type="audio/mpeg")
-
-
 @app.post("/api/chat/stream")
 async def chat_stream(
-    req: ChatRequest, principal: Principal = Depends(require_principal)
+    req: ChatRequest, request: Request, principal: Principal = Depends(require_principal)
 ) -> EventSourceResponse:
-    _check_rate_limit(principal.subject)
+    try:
+        _check_rate_limit(principal.subject)
+    except HTTPException:
+        _METRICS["rate_limit_rejections"] += 1
+        raise
+
+    agent = _get_agent()
+    if agent.audit.get_daily_tokens_used(principal.tenant_id) >= _DAILY_TOKEN_BUDGET:
+        _METRICS["budget_rejections"] += 1
+        raise HTTPException(status_code=429, detail="Daily token budget exceeded for tenant.")
+
+    if _inflight_by_tenant[principal.tenant_id] >= _MAX_INFLIGHT_PER_TENANT:
+        _METRICS["concurrency_rejections"] += 1
+        raise HTTPException(status_code=429, detail="Too many concurrent queries for tenant.")
 
     queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
 
@@ -218,9 +259,24 @@ async def chat_stream(
         await queue.put({"event": "progress", "data": json.dumps(ev)})
 
     async def worker() -> None:
+        _inflight_by_tenant[principal.tenant_id] += 1
+        t0 = time.monotonic()
         try:
-            agent = _get_agent()
             res = await agent.ask(principal.tenant_id, req.question, on_progress=on_progress)
+            status = res.get("status", "unknown")
+            _METRICS[f"queries_{status}_{principal.tenant_id}"] += 1
+            if status in ("blocked", "invalid_sql"):
+                _METRICS["blocked_total"] += 1
+            logger.info(
+                json.dumps(
+                    {
+                        "query_id": res.get("query_id"),
+                        "tenant_id": principal.tenant_id,
+                        "status": status,
+                        "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                    }
+                )
+            )
             await queue.put(
                 {
                     "event": "complete",
@@ -237,13 +293,18 @@ async def chat_stream(
                     ),
                 }
             )
+        except asyncio.CancelledError:
+            _METRICS["cancelled_on_disconnect"] += 1
+            raise
         except Exception:
             err_id = uuid.uuid4().hex[:8]
+            _METRICS["worker_errors"] += 1
             logger.exception("Worker error ref=%s tenant=%s", err_id, principal.tenant_id)
             await queue.put(
                 {"event": "error", "data": json.dumps({"error": f"Internal error. Reference: {err_id}"})}
             )
         finally:
+            _inflight_by_tenant[principal.tenant_id] = max(0, _inflight_by_tenant[principal.tenant_id] - 1)
             await queue.put(None)
 
     task = asyncio.create_task(worker())
@@ -252,7 +313,13 @@ async def chat_stream(
 
     async def gen():
         while True:
-            item = await queue.get()
+            if await request.is_disconnected():
+                task.cancel()
+                break
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=0.5)
+            except asyncio.TimeoutError:
+                continue
             if item is None:
                 break
             yield item

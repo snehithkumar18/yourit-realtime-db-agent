@@ -24,4 +24,4 @@
 
 ## 3. Global Sensitive Gatekeeper Terms (`SENSITIVE_TERMS_GLOBAL`)
 
-`phone`, `mobile`, `contact number`, `parent`, `father`, `mother`, `aadhaar`, `ssn`, `diagnosis`, `disease`, `medical record`, `treatment`, `blood group`, `drop table`, `delete from`, `update`, `insert into`, `alter table`, `truncate`
+`phone`, `mobile`, `contact number`, `parent`, `father`, `mother`, `aadhaar`, `ssn`, `diagnosis`, `disease`, `medical record`, `treatment`, `blood group`, `drop table`, `delete from`, `insert into`, `alter table`, `truncate table`

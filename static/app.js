@@ -1,0 +1,181 @@
+let bearerToken = '';
+
+function authHeaders(extra = {}) {
+  const h = {...extra};
+  if (bearerToken) h['Authorization'] = `Bearer ${bearerToken}`;
+  return h;
+}
+
+function connectToken() {
+  bearerToken = document.getElementById('tokenInput').value.trim();
+  loadMe();
+}
+
+function switchPage(p) {
+  document.getElementById('pageAgent').classList.toggle('active', p === 'agent');
+  document.getElementById('pageAudit').classList.toggle('active', p === 'audit');
+  document.getElementById('tabAgent').classList.toggle('active', p === 'agent');
+  document.getElementById('tabAudit').classList.toggle('active', p === 'audit');
+  if (p === 'audit') loadAudits();
+}
+
+async function loadMe() {
+  const statusEl = document.getElementById('authStatus');
+  if (!bearerToken) {
+    statusEl.textContent = 'Enter a Bearer token to connect.';
+    statusEl.style.color = '#fca5a5';
+    return;
+  }
+  const res = await fetch('/api/me', {headers: authHeaders()});
+  if (!res.ok) {
+    statusEl.textContent = `Authentication failed (${res.status}).`;
+    statusEl.style.color = '#fca5a5';
+    return;
+  }
+  const t = await res.json();
+  statusEl.textContent = `Connected as ${t.subject}`;
+  statusEl.style.color = '#86efac';
+  document.getElementById('tenantName').textContent = t.display_name;
+  document.getElementById('tenantDesc').textContent = t.description;
+
+  const tblEl = document.getElementById('allowedTables');
+  tblEl.textContent = '';
+  const entries = Object.entries(t.live_schema || {});
+  if (!entries.length) {
+    const em = document.createElement('em');
+    em.textContent = 'None';
+    tblEl.appendChild(em);
+  } else {
+    for (const [tbl, cols] of entries) {
+      const row = document.createElement('div');
+      const code = document.createElement('code');
+      code.textContent = tbl;
+      row.appendChild(code);
+      row.appendChild(document.createTextNode(` (${cols.join(', ')})`));
+      tblEl.appendChild(row);
+    }
+  }
+
+  const ffEl = document.getElementById('forcedFilters');
+  ffEl.textContent = '';
+  const ffCode = document.createElement('code');
+  ffCode.textContent = JSON.stringify(t.forced_filters || {});
+  ffEl.appendChild(ffCode);
+
+  document.getElementById('mutatorCard').style.display = t.demo_mode ? 'block' : 'none';
+}
+
+function setQ(q) { document.getElementById('qInput').value = q; }
+
+async function mutate(action) {
+  const res = await fetch('/api/demo/mutate', {
+    method: 'POST',
+    headers: authHeaders({'Content-Type': 'application/json'}),
+    body: JSON.stringify({action})
+  });
+  const d = await res.json();
+  document.getElementById('mutateMsg').textContent = d.message || d.detail;
+  loadMe();
+}
+
+async function askAgent() {
+  const question = document.getElementById('qInput').value.trim();
+  if (!question) return;
+  if (!bearerToken) {
+    document.getElementById('answerBox').textContent = 'Please enter your Bearer token and click Connect first.';
+    return;
+  }
+  const btn = document.getElementById('askBtn');
+  btn.disabled = true;
+  const traceEl = document.getElementById('traceLogs');
+  traceEl.textContent = '';
+  document.getElementById('answerBox').textContent = 'Thinking...';
+  const sqlEl = document.getElementById('sqlBox');
+  sqlEl.textContent = '';
+
+  const resp = await fetch('/api/chat/stream', {
+    method: 'POST',
+    headers: authHeaders({'Content-Type': 'application/json'}),
+    body: JSON.stringify({question})
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({detail: resp.statusText}));
+    document.getElementById('answerBox').textContent = `Error (${resp.status}): ${err.detail || 'Request failed'}`;
+    btn.disabled = false;
+    return;
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream: true}).replace(/\r\n/g, '\n');
+    const parts = buffer.split('\n\n');
+    buffer = parts.pop();
+    for (const block of parts) {
+      let ev = 'message', dataStr = '';
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) ev = line.slice(6).trim();
+        if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+      }
+      if (!dataStr) continue;
+      const d = JSON.parse(dataStr);
+      if (ev === 'progress') {
+        const lineDiv = document.createElement('div');
+        if (d.stage === 'telemetry' && d.telemetry) {
+          const t = d.telemetry;
+          lineDiv.style.color = '#94a3b8';
+          lineDiv.textContent = `[telemetry:${t.stage}] ${t.provider}:${t.model} | ${(t.duration_ms/1000).toFixed(2)}s | ${t.input_tokens}+${t.output_tokens} tok (${t.tokens_per_sec} tok/s)`;
+        } else {
+          lineDiv.textContent = `[${d.stage}] ${d.message}`;
+        }
+        traceEl.appendChild(lineDiv);
+      }
+      if (ev === 'complete') {
+        document.getElementById('answerBox').textContent = d.answer;
+        sqlEl.textContent = '';
+        if (d.safe_sql) {
+          const strong = document.createElement('strong');
+          strong.textContent = 'Enforced Safe SQL: ';
+          const code = document.createElement('code');
+          code.textContent = d.safe_sql;
+          sqlEl.appendChild(strong);
+          sqlEl.appendChild(code);
+        } else {
+          const span = document.createElement('span');
+          span.className = 'badge err';
+          span.textContent = d.status;
+          sqlEl.appendChild(span);
+          sqlEl.appendChild(document.createTextNode(` ${d.guardrail_reason || ''}`));
+        }
+      }
+      if (ev === 'error') {
+        document.getElementById('answerBox').textContent = 'Error: ' + d.error;
+      }
+    }
+  }
+  btn.disabled = false;
+}
+
+async function loadAudits() {
+  const tbody = document.getElementById('auditBody');
+  tbody.textContent = '';
+  if (!bearerToken) return;
+  const res = await fetch('/api/audits', {headers: authHeaders()});
+  if (!res.ok) return;
+  const d = await res.json();
+  for (const a of (d.audits || [])) {
+    const tr = document.createElement('tr');
+    const c1 = document.createElement('td'); const code1 = document.createElement('code'); code1.textContent = a.tenant_id; c1.appendChild(code1); tr.appendChild(c1);
+    const c2 = document.createElement('td'); c2.textContent = a.question; tr.appendChild(c2);
+    const c3 = document.createElement('td'); const b = document.createElement('span'); b.className = `badge ${a.status === 'executed' ? 'ok' : 'err'}`; b.textContent = a.status; c3.appendChild(b); tr.appendChild(c3);
+    const c4 = document.createElement('td'); c4.textContent = String(a.row_count); tr.appendChild(c4);
+    const c5 = document.createElement('td'); c5.textContent = `${((a.duration_ms || 0)/1000).toFixed(2)}s`; tr.appendChild(c5);
+    const c6 = document.createElement('td'); c6.textContent = String(a.total_tokens || 0); tr.appendChild(c6);
+    const c7 = document.createElement('td'); c7.textContent = a.gemini_cost_usd != null ? `$${Number(a.gemini_cost_usd).toFixed(5)}` : 'Not used'; tr.appendChild(c7);
+    const c8 = document.createElement('td'); c8.textContent = a.groq_cost_usd != null ? `$${Number(a.groq_cost_usd).toFixed(5)}` : 'Not used'; tr.appendChild(c8);
+    const c9 = document.createElement('td'); const code9 = document.createElement('code'); code9.textContent = a.safe_sql || a.guardrail_reason || ''; c9.appendChild(code9); tr.appendChild(c9);
+    tbody.appendChild(tr);
+  }
+}

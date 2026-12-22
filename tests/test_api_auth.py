@@ -31,7 +31,6 @@ def test_auth_required_and_invalid_rejected() -> None:
         ("GET", "/api/me", None),
         ("GET", "/api/audits", None),
         ("POST", "/api/chat/stream", {"question": "hi"}),
-        ("POST", "/api/tts", {"text": "hi"}),
         ("POST", "/api/demo/mutate", {"action": "update_marina_rooms"}),
     ):
         r = client.request(method, path, json=body)

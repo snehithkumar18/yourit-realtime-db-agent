@@ -48,10 +48,9 @@ SENSITIVE_TERMS_GLOBAL: Tuple[str, ...] = (
     "blood group",
     "drop table",
     "delete from",
-    "update ",
     "insert into",
     "alter table",
-    "truncate ",
+    "truncate table",
 )
 
 GLOBAL_BLOCKED_COLUMNS: Set[str] = {

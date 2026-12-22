@@ -157,6 +157,16 @@ class DBAuditLog:
                 ),
             )
 
+    def get_daily_tokens_used(self, tenant_id: str) -> int:
+        """Return total LLM tokens consumed today (UTC) by a tenant."""
+        day_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(total_tokens), 0) FROM query_audits WHERE tenant_id = ? AND created_at LIKE ?",
+                (tenant_id, f"{day_prefix}%"),
+            ).fetchone()
+            return int(row[0] if row else 0)
+
     def purge_old_audits(self, retention_days: int | None = None) -> int:
         """Delete audit & telemetry rows older than retention_days."""
         days = retention_days if retention_days is not None else settings.audit_retention_days

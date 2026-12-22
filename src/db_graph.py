@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import json
 import logging
+import re
 import time
 import uuid
 from collections import OrderedDict
@@ -23,6 +24,7 @@ from src.governance import (
     get_policy,
 )
 from src.llm_router import MultiLLMRouter
+from src.pii_redactor import PIIRedactor, verify_and_ground_answer
 from src.sql_guard import validate_and_rewrite_sql
 
 logger = logging.getLogger(__name__)
@@ -80,6 +82,7 @@ class RealtimeDBAgent:
     def __init__(self, on_progress: ProgressHook = None, adapter: DatabaseAdapter | None = None) -> None:
         self.audit = DBAuditLog()
         self.db: DatabaseAdapter = adapter or create_adapter()
+        self.redactor = PIIRedactor()
         self.llm = MultiLLMRouter(on_telemetry=self._on_llm_tel)
         self._default_progress = on_progress
         self.graph = self._build_graph()
@@ -162,16 +165,21 @@ class RealtimeDBAgent:
         await self._emit("intent_gatekeeper", f"Checking tenant scope & PII rules for '{policy.display_name}'...")
 
         q_low = state["question"].lower()
-        if any(term in q_low for term in SENSITIVE_TERMS_GLOBAL):
-            reason = "Blocked: Access to sensitive PII/PHI or write operations is strictly prohibited."
-            return {
-                "status": "blocked",
-                "guardrail_reason": reason,
-                "answer": f"I cannot answer that request. {reason}",
-            }
+        if re.search(r"\bupdate\s+\w+\s+set\b", q_low):
+            reason = "Blocked: Write SQL operations are strictly prohibited."
+            return {"status": "blocked", "guardrail_reason": reason, "answer": f"I cannot answer that request. {reason}"}
+        for term in SENSITIVE_TERMS_GLOBAL:
+            t_clean = term.strip()
+            if re.search(rf"(?<!\w){re.escape(t_clean)}(?!\w)", q_low):
+                reason = "Blocked: Access to sensitive PII/PHI or write operations is strictly prohibited."
+                return {
+                    "status": "blocked",
+                    "guardrail_reason": reason,
+                    "answer": f"I cannot answer that request. {reason}",
+                }
 
         for kw in policy.restricted_keywords:
-            if kw in q_low:
+            if re.search(rf"(?<!\w){re.escape(kw.strip())}(?!\w)", q_low):
                 reason = f"Blocked: '{kw}' is outside '{policy.display_name}' authorized scope."
                 return {"status": "blocked", "guardrail_reason": reason, "answer": reason}
 
@@ -218,7 +226,14 @@ class RealtimeDBAgent:
             "4. If the user's question asks about a table/topic NOT in the authorized schema above "
             "(for example, a dropped table or out-of-scope domain), return an empty string '' — NEVER substitute an unrelated table."
         )
-        user = f"Question: {state['question']}"
+        redacted_q, redact_count = self.redactor.redact(state["tenant_id"], state["question"])
+        if redact_count:
+            self.audit.log_telemetry(
+                query_id=state["query_id"],
+                stage="pii_redaction",
+                detail=f"Redacted {redact_count} PII tokens before LLM",
+            )
+        user = f"Question: {redacted_q}"
         if state.get("guardrail_reason") and state["attempts"] > 0:
             user += f"\nPrevious error to fix: {state['guardrail_reason']}"
 
@@ -314,8 +329,17 @@ class RealtimeDBAgent:
                     "3. If a requested detail is null or missing in 'Live DB Rows', explicitly state that it is not recorded in the database.\n"
                     "4. If 'Live DB Rows' do not contain the answer, say: 'I checked the database, and that information is not available in your authorized scope.'"
                 )
-                user = f"Question: {state['question']}\nLive DB Rows:\n{json.dumps(rows, separators=(',', ':'))}"
-                answer = await self.llm.ainvoke_text(system, user, stage="grounded_answer")
+                redacted_q, _ = self.redactor.redact(state["tenant_id"], state["question"])
+                user = f"Question: {redacted_q}\nLive DB Rows:\n{json.dumps(rows, separators=(',', ':'))}"
+                raw_answer = await self.llm.ainvoke_text(system, user, stage="grounded_answer")
+                answer, used_fallback = verify_and_ground_answer(raw_answer, rows, redacted_q)
+                if used_fallback:
+                    state["status"] = "grounding_fallback"
+                    self.audit.log_telemetry(
+                        query_id=state["query_id"],
+                        stage="grounding_fallback",
+                        detail="Discarded unsupported LLM answer; used deterministic row template",
+                    )
 
         total_ms = (time.perf_counter() - state["started_perf"]) * 1000.0
         self.audit.record_query(

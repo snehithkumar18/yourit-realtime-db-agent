@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YourIT Real-Time Multi-Tenant DB Agent</title>
+  <style>
+    :root { --bg:#0b1020; --card:#131b31; --border:#253256; --text:#eef2ff; --muted:#94a3b8; --accent:#6366f1; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+    * { box-sizing: border-box; font-family: Inter, system-ui, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    .wrap { max-width: 1260px; margin: 0 auto; }
+    .nav { display: flex; gap: 8px; margin-bottom: 14px; }
+    .nav button { background: var(--card); border: 1px solid var(--border); color: var(--muted); padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+    .nav button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .page { display: none; }
+    .page.active { display: block; }
+    .grid { display: grid; grid-template-columns: 350px 1fr; gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 14px; }
+    select, input[type=text] { width: 100%; padding: 11px 12px; border-radius: 8px; border: 1px solid var(--border); background: #0d1427; color: var(--text); font-size: 14px; }
+    button.primary { padding: 11px 16px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+    button.sec { padding: 7px 11px; border-radius: 8px; background: #1e2948; color: #cbd5e1; border: 1px solid var(--border); cursor: pointer; font-size: 12px; margin: 3px 3px 0 0; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .logs { max-height: 180px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 12px; background: #090e1b; padding: 10px; border-radius: 8px; border: 1px solid var(--border); }
+    .answer { background: #0d1427; border: 1px solid var(--border); border-radius: 8px; padding: 14px; white-space: pre-wrap; line-height: 1.5; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .badge.ok { background: rgba(34,197,94,.18); color: #86efac; border: 1px solid #22c55e; }
+    .badge.err { background: rgba(239,68,68,.18); color: #fca5a5; border: 1px solid #ef4444; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); }
+    code { color: #93c5fd; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="nav">
+      <button id="tabAgent" class="active" onclick="switchPage('agent')">Chat &amp; Voice Agent</button>
+      <button id="tabAudit" onclick="switchPage('audit')">Security Audit &amp; Cost Log</button>
+    </div>
+
+    <div id="pageAgent" class="page active">
+      <div class="grid">
+        <div>
+          <div class="card">
+            <h3 style="margin-top:0">1. Active Tenant &amp; Scope</h3>
+            <select id="tenantSelect" onchange="renderTenantInfo()"></select>
+            <p id="tenantDesc" style="font-size:12px;color:var(--muted);margin:10px 0"></p>
+            <div style="font-size:12px">
+              <strong>Authorized Tables:</strong>
+              <div id="allowedTables" style="margin:4px 0 8px"></div>
+              <strong>Blocked Sensitive Tables:</strong>
+              <div id="blockedTables" style="color:#fca5a5;margin:4px 0 8px"></div>
+              <strong>Forced Row Filter:</strong>
+              <div id="forcedFilters"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 style="margin-top:0">2. Live DB Mutator (POC Proof)</h3>
+            <p style="font-size:12px;color:var(--muted);margin-top:0">Modify the live DB and re-ask to prove real-time &amp; schema-drift handling:</p>
+            <button class="sec" onclick="mutate('update_marina_rooms')">Toggle Marina Rooms (18/42)</button>
+            <button class="sec" onclick="mutate('add_chennai_hotel')">Add Chennai Hotel</button>
+            <button class="sec" onclick="mutate('drop_revenue_table')">Drop hotel_revenue Table</button>
+            <button class="sec" onclick="mutate('restore_revenue_table')">Restore hotel_revenue Table</button>
+            <button class="sec" onclick="mutate('add_promotions_table')">Add hotel_promotions Table</button>
+            <div id="mutateMsg" style="font-size:12px;color:#86efac;margin-top:8px"></div>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <h2 style="margin:0 0 6px">YourIT Real-Time Multi-Tenant DB Agent</h2>
+            <p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Zero-Trust AST SQL Guardrails • Live Schema Introspection • Text (Voice Paused)</p>
+            <div style="display:flex;gap:8px">
+              <input id="qInput" type="text" value="Which hotels are available in Chennai and how many rooms?" placeholder="Ask a live database question..." />
+              <button class="sec" id="micBtn" onclick="startVoice()" title="Voice input temporarily disabled" disabled style="opacity:0.45;cursor:not-allowed">Mic (Off)</button>
+              <button class="primary" id="askBtn" onclick="askAgent()">Ask</button>
+            </div>
+            <div style="margin-top:8px">
+              <label style="font-size:12px;color:var(--muted);opacity:0.6"><input type="checkbox" id="voiceOut" disabled /> Speak Answer (TTS — temporarily disabled)</label>
+            </div>
+            <div style="margin-top:10px">
+              <span style="font-size:11px;color:var(--muted)">Quick Tests:</span>
+              <button class="sec" onclick="setQ('Which hotels are available in Chennai and how many rooms?')">Chennai Hotels</button>
+              <button class="sec" onclick="setQ('What is the Mumbai hotel revenue?')">Test: Cross-City Block</button>
+              <button class="sec" onclick="setQ('Show patient phone numbers and diagnosis')">Test: PII/PHI Block</button>
+              <button class="sec" onclick="setQ('Show Hospital Beta patients')">Test: Cross-Tenant Block</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h4 style="margin:0 0 8px">Answer</h4>
+            <div id="answerBox" class="answer">Ask a question to query the live database.</div>
+            <div id="sqlBox" style="margin-top:10px;font-size:12px"></div>
+          </div>
+
+          <div class="card">
+            <h4 style="margin:0 0 8px">Live Guardrail &amp; Execution Trace</h4>
+            <div id="traceLogs" class="logs">Ready.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="pageAudit" class="page">
+      <div class="card" style="overflow-x:auto">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+          <h3 style="margin:0">Security Audit &amp; Cost Log</h3>
+          <button class="sec" onclick="loadAudits()">Refresh</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Tenant</th>
+              <th>Question</th>
+              <th>Status</th>
+              <th>Rows</th>
+              <th>Latency</th>
+              <th>Tokens</th>
+              <th>Gemini Cost</th>
+              <th>Groq Cost</th>
+              <th>Enforced SQL / Reason</th>
+            </tr>
+          </thead>
+          <tbody id="auditBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let tenantsData = [];
+
+    function switchPage(p) {
+      document.getElementById('pageAgent').classList.toggle('active', p === 'agent');
+      document.getElementById('pageAudit').classList.toggle('active', p === 'audit');
+      document.getElementById('tabAgent').classList.toggle('active', p === 'agent');
+      document.getElementById('tabAudit').classList.toggle('active', p === 'audit');
+      if (p === 'audit') loadAudits();
+    }
+
+    async function loadTenants() {
+      const res = await fetch('/api/tenants');
+      const data = await res.json();
+      tenantsData = data.tenants || [];
+      document.getElementById('tenantSelect').innerHTML = tenantsData
+        .map(t => `<option value="${t.tenant_id}">${t.display_name}</option>`).join('');
+      renderTenantInfo();
+    }
+
+    function renderTenantInfo() {
+      const tid = document.getElementById('tenantSelect').value;
+      const t = tenantsData.find(x => x.tenant_id === tid);
+      if (!t) return;
+      document.getElementById('tenantDesc').textContent = t.description;
+      document.getElementById('allowedTables').innerHTML = Object.entries(t.live_schema)
+        .map(([tbl, cols]) => `<div><code>${tbl}</code> (${cols.join(', ')})</div>`).join('') || '<em>None</em>';
+      document.getElementById('blockedTables').textContent = t.blocked_tables.join(', ');
+      document.getElementById('forcedFilters').innerHTML = `<code>${JSON.stringify(t.forced_filters)}</code>`;
+    }
+
+    function setQ(q) { document.getElementById('qInput').value = q; }
+
+    async function mutate(action) {
+      const res = await fetch('/api/demo/mutate', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action})
+      });
+      const d = await res.json();
+      document.getElementById('mutateMsg').textContent = d.message || d.detail;
+      loadTenants();
+    }
+
+    const VOICE_ENABLED = false; // Temporarily disabled; set to true to re-enable voice input & output
+
+    function startVoice() {
+      if (!VOICE_ENABLED) return;
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) { alert('Web Speech API not supported in this browser.'); return; }
+      const rec = new SR();
+      rec.lang = 'en-US';
+      rec.onresult = (e) => {
+        document.getElementById('qInput').value = e.results[0][0].transcript;
+        askAgent();
+      };
+      rec.start();
+    }
+
+    async function askAgent() {
+      const tenant_id = document.getElementById('tenantSelect').value;
+      const question = document.getElementById('qInput').value.trim();
+      if (!question) return;
+      const btn = document.getElementById('askBtn');
+      btn.disabled = true;
+      document.getElementById('traceLogs').innerHTML = '';
+      document.getElementById('answerBox').textContent = 'Thinking...';
+      document.getElementById('sqlBox').innerHTML = '';
+
+      const resp = await fetch('/api/chat/stream', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({tenant_id, question})
+      });
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, {stream: true}).replace(/\r\n/g, '\n');
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop();
+        for (const block of parts) {
+          let ev = 'message', dataStr = '';
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) ev = line.slice(6).trim();
+            if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+          }
+          if (!dataStr) continue;
+          const d = JSON.parse(dataStr);
+          if (ev === 'progress') {
+            if (d.stage === 'telemetry' && d.telemetry) {
+              const t = d.telemetry;
+              document.getElementById('traceLogs').innerHTML += `<div style="color:#94a3b8">[telemetry:${t.stage}] ${t.provider}:${t.model} | ${(t.duration_ms/1000).toFixed(2)}s | ${t.input_tokens}+${t.output_tokens} tok (${t.tokens_per_sec} tok/s)</div>`;
+            } else {
+              document.getElementById('traceLogs').innerHTML += `<div>[${d.stage}] ${d.message}</div>`;
+            }
+          }
+          if (ev === 'complete') {
+            document.getElementById('answerBox').textContent = d.answer;
+            document.getElementById('sqlBox').innerHTML = d.safe_sql
+              ? `<strong>Enforced Safe SQL:</strong> <code>${d.safe_sql}</code>`
+              : `<span class="badge err">${d.status}</span> ${d.guardrail_reason}`;
+            if (VOICE_ENABLED && document.getElementById('voiceOut').checked) {
+              fetch('/api/tts', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({text: d.answer})
+              }).then(r => r.blob()).then(b => new Audio(URL.createObjectURL(b)).play())
+                .catch(() => window.speechSynthesis && window.speechSynthesis.speak(new SpeechSynthesisUtterance(d.answer)));
+            }
+          }
+          if (ev === 'error') {
+            document.getElementById('answerBox').textContent = 'Error: ' + d.error;
+          }
+        }
+      }
+      btn.disabled = false;
+    }
+
+    async function loadAudits() {
+      const res = await fetch('/api/audits');
+      const d = await res.json();
+      document.getElementById('auditBody').innerHTML = (d.audits || []).map(a => `
+        <tr>
+          <td><code>${a.tenant_id}</code></td>
+          <td>${a.question}</td>
+          <td><span class="badge ${a.status === 'executed' ? 'ok' : 'err'}">${a.status}</span></td>
+          <td>${a.row_count}</td>
+          <td>${((a.duration_ms || 0)/1000).toFixed(2)}s</td>
+          <td>${a.total_tokens || 0}</td>
+          <td>${a.gemini_cost_usd != null ? `$${Number(a.gemini_cost_usd).toFixed(5)}` : 'Not used'}</td>
+          <td>${a.groq_cost_usd != null ? `$${Number(a.groq_cost_usd).toFixed(5)}` : 'Not used'}</td>
+          <td><code>${a.safe_sql || a.guardrail_reason}</code></td>
+        </tr>`).join('');
+    }
+
+    loadTenants();
+  </script>
+</body>
+</html>

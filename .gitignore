@@ -8,3 +8,6 @@ __pycache__/
 venv/
 reference_repo/
 .DS_Store
+
+*.db-wal
+*.db-shm

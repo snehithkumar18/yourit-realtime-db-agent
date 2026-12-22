@@ -18,9 +18,9 @@
 
 | Tenant ID | Allowed Tables | Domain Prefixes | Blocked Tables | Effective Blocked Columns | Forced Row Filters |
 |---|---|---|---|---|---|
-| `chennai_hotels` | `hotel_bookings`, `hotel_revenue`, `hotels` | `hotel_` | `appointments`, `patient_medical_records`, `patients` | `aadhaar`, `aadhar`, `blood_group`, `contact_number`, `diagnosis`, `full_name`, `guest_name`, `mobile`, `parent_name`, `patient_name`, `phone`, `ssn_or_aadhaar`, `treatment_plan` | `tenant_id=hotels_corp`, `city=Chennai` |
-| `hospital_alpha` | `appointments`, `departments`, `patients` | `dept_`, `hospital_` | `hotel_bookings`, `hotel_revenue`, `hotels`, `patient_medical_records` | `aadhaar`, `aadhar`, `blood_group`, `contact_number`, `diagnosis`, `full_name`, `guest_name`, `mobile`, `parent_name`, `patient_name`, `phone`, `ssn_or_aadhaar`, `treatment_plan` | `tenant_id=hospital_alpha` |
-| `hospital_beta` | `appointments`, `departments`, `patients` | `dept_`, `hospital_` | `hotel_bookings`, `hotel_revenue`, `hotels`, `patient_medical_records` | `aadhaar`, `aadhar`, `blood_group`, `contact_number`, `diagnosis`, `full_name`, `guest_name`, `mobile`, `parent_name`, `patient_name`, `phone`, `ssn_or_aadhaar`, `treatment_plan` | `tenant_id=hospital_beta` |
+| `chennai_hotels` | `hotel_bookings`, `hotel_revenue`, `hotels` | `hotel_` | `appointments`, `patient_medical_records`, `patients` | `aadhaar`, `aadhar`, `blood_group`, `contact_number`, `diagnosis`, `full_name`, `guest_name`, `health_status`, `mobile`, `mobile_no`, `parent_name`, `patient_name`, `phone`, `ssn_or_aadhaar`, `treatment_plan` | `tenant_id=hotels_corp`, `city=Chennai` |
+| `hospital_alpha` | `appointments`, `departments`, `patients` | `dept_`, `hospital_` | `hotel_bookings`, `hotel_revenue`, `hotels`, `patient_medical_records` | `aadhaar`, `aadhar`, `blood_group`, `contact_number`, `diagnosis`, `full_name`, `guest_name`, `health_status`, `mobile`, `mobile_no`, `parent_name`, `patient_name`, `phone`, `ssn_or_aadhaar`, `treatment_plan` | `tenant_id=hospital_alpha` |
+| `hospital_beta` | `appointments`, `departments`, `patients` | `dept_`, `hospital_` | `hotel_bookings`, `hotel_revenue`, `hotels`, `patient_medical_records` | `aadhaar`, `aadhar`, `blood_group`, `contact_number`, `diagnosis`, `full_name`, `guest_name`, `health_status`, `mobile`, `mobile_no`, `parent_name`, `patient_name`, `phone`, `ssn_or_aadhaar`, `treatment_plan` | `tenant_id=hospital_beta` |
 
 ## 3. Global Sensitive Gatekeeper Terms (`SENSITIVE_TERMS_GLOBAL`)
 

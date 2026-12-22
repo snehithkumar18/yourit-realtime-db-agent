@@ -63,7 +63,13 @@ def _filter_tables(
         raw_cols = raw_tables[tbl]
         if not required_scope.issubset({c.lower() for c in raw_cols}):
             continue
-        safe_cols = [c for c in raw_cols if c.lower() not in effective_blocked]
+        approved = policy.approved_columns.get(tlow)
+        safe_cols = [
+            c
+            for c in raw_cols
+            if c.lower() not in effective_blocked
+            and (approved is None or c.lower() in approved)
+        ]
         if safe_cols:
             scoped[tbl] = safe_cols
     return scoped

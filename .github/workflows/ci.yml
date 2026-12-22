@@ -29,7 +29,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt pytest pytest-asyncio
+      - run: pip install -r requirements.txt pytest pytest-asyncio pip-audit bandit ruff
+      - name: Lint with ruff
+        run: ruff check src app.py tests
+      - name: Static security scan with bandit
+        run: bandit -r src app.py -ll
+      - name: Dependency vulnerability audit
+        run: pip-audit -r requirements.txt
+      - name: Secret scan with gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Check schema documentation drift
         run: python scripts/generate_schema_doc.py --check
       - name: Run unit, auth, and PostgreSQL RLS tests (fail on any skip)

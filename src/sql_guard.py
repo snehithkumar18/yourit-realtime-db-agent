@@ -106,12 +106,22 @@ def validate_and_rewrite_sql(
         if not isinstance(star.parent, exp.Count):
             return False, "", "Security Violation: SELECT * is disabled; select explicit non-sensitive columns."
 
-    # 3. Check all referenced columns against effective blocked columns
+    # 3. Check all referenced columns against effective blocked columns & approved_columns allowlist
     effective_blocked = get_effective_blocked_columns(policy)
+    allowed_cols_union: Set[str] = set()
+    for tname in referenced_tables:
+        approved = policy.approved_columns.get(tname)
+        if approved is not None:
+            allowed_cols_union |= approved
+        else:
+            allowed_cols_union |= {c.lower() for c in live_schema.get(tname, [])}
+
     for col in stmt.find_all(exp.Column):
         cname = (col.name or "").strip().lower()
         if cname in effective_blocked:
             return False, "", f"Access Denied: Column '{cname}' contains sensitive PII/PHI."
+        if cname not in allowed_cols_union:
+            return False, "", f"Access Denied: Column '{cname}' is not on the approved column allowlist."
 
     # 4. Parenthesize existing WHERE (prevents OR bypass) & inject filters on ALL tables in every SELECT
     forced_keys = {k.lower() for k in policy.forced_filters}

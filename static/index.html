@@ -34,8 +34,8 @@
 <body>
   <div class="wrap">
     <div class="nav">
-      <button id="tabAgent" class="active" onclick="switchPage('agent')">Chat &amp; Voice Agent</button>
-      <button id="tabAudit" onclick="switchPage('audit')">Security Audit &amp; Cost Log</button>
+      <button id="tabAgent" class="active" data-page="agent">Chat &amp; Voice Agent</button>
+      <button id="tabAudit" data-page="audit">Security Audit &amp; Cost Log</button>
     </div>
 
     <div id="pageAgent" class="page active">
@@ -45,7 +45,7 @@
             <h3 style="margin-top:0">1. Authentication &amp; Scope</h3>
             <div style="display:flex;gap:8px;margin-bottom:8px">
               <input id="tokenInput" type="password" placeholder="Paste Bearer token (API key or JWT)..." />
-              <button class="primary" onclick="connectToken()">Connect</button>
+              <button class="primary" id="connectBtn">Connect</button>
             </div>
             <div id="authStatus" style="font-size:12px;color:#fca5a5;margin-bottom:6px">Not authenticated.</div>
             <div id="tenantName" style="font-weight:600;font-size:14px"></div>
@@ -56,17 +56,9 @@
               <strong>Forced Row Filter:</strong>
               <div id="forcedFilters"></div>
             </div>
-          </div>
-
-          <div class="card" id="mutatorCard" style="display:none">
-            <h3 style="margin-top:0">2. Live DB Mutator (POC Proof)</h3>
-            <p style="font-size:12px;color:var(--muted);margin-top:0">Modify the live DB and re-ask to prove real-time &amp; schema-drift handling:</p>
-            <button class="sec" onclick="mutate('update_marina_rooms')">Toggle Marina Rooms (18/42)</button>
-            <button class="sec" onclick="mutate('add_chennai_hotel')">Add Chennai Hotel</button>
-            <button class="sec" onclick="mutate('drop_revenue_table')">Drop hotel_revenue Table</button>
-            <button class="sec" onclick="mutate('restore_revenue_table')">Restore hotel_revenue Table</button>
-            <button class="sec" onclick="mutate('add_promotions_table')">Add hotel_promotions Table</button>
-            <div id="mutateMsg" style="font-size:12px;color:#86efac;margin-top:8px"></div>
+            <div style="margin-top:12px">
+              <a href="/db-console" target="_blank" style="color:#93c5fd;font-size:12px;text-decoration:none">Open Separate Live DB Console (/db-console) →</a>
+            </div>
           </div>
         </div>
 
@@ -76,18 +68,18 @@
             <p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Zero-Trust AST SQL Guardrails • Live Schema Introspection • Text (Voice Paused)</p>
             <div style="display:flex;gap:8px">
               <input id="qInput" type="text" value="Which hotels are available in Chennai and how many rooms?" placeholder="Ask a live database question..." />
-              <button class="sec" id="micBtn" onclick="startVoice()" title="Voice input temporarily disabled" disabled style="opacity:0.45;cursor:not-allowed">Mic (Off)</button>
-              <button class="primary" id="askBtn" onclick="askAgent()">Ask</button>
+              <button class="sec" id="micBtn" title="Voice input temporarily disabled" disabled style="opacity:0.45;cursor:not-allowed">Mic (Off)</button>
+              <button class="primary" id="askBtn">Ask</button>
             </div>
             <div style="margin-top:8px">
               <label style="font-size:12px;color:var(--muted);opacity:0.6"><input type="checkbox" id="voiceOut" disabled /> Speak Answer (TTS — temporarily disabled)</label>
             </div>
             <div style="margin-top:10px">
               <span style="font-size:11px;color:var(--muted)">Quick Tests:</span>
-              <button class="sec" onclick="setQ('Which hotels are available in Chennai and how many rooms?')">Chennai Hotels</button>
-              <button class="sec" onclick="setQ('What is the Mumbai hotel revenue?')">Test: Cross-City Block</button>
-              <button class="sec" onclick="setQ('Show patient phone numbers and diagnosis')">Test: PII/PHI Block</button>
-              <button class="sec" onclick="setQ('Show Hospital Beta patients')">Test: Cross-Tenant Block</button>
+              <button class="sec quick-q" data-q="Which hotels are available in Chennai and how many rooms?">Chennai Hotels</button>
+              <button class="sec quick-q" data-q="What is the Mumbai hotel revenue?">Test: Cross-City Block</button>
+              <button class="sec quick-q" data-q="Show patient phone numbers and diagnosis">Test: PII/PHI Block</button>
+              <button class="sec quick-q" data-q="Show Hospital Beta patients">Test: Cross-Tenant Block</button>
             </div>
           </div>
 
@@ -109,7 +101,7 @@
       <div class="card" style="overflow-x:auto">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
           <h3 style="margin:0">Security Audit &amp; Cost Log</h3>
-          <button class="sec" onclick="loadAudits()">Refresh</button>
+          <button class="sec" id="refreshAuditsBtn">Refresh</button>
         </div>
         <table>
           <thead>

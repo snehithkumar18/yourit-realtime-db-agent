@@ -16,6 +16,7 @@ from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
 
 from src.audit_db import DBAuditLog
+from src.config import settings
 from src.db_adapter import DatabaseAdapter, create_adapter
 from src.governance import (
     SENSITIVE_TERMS_GLOBAL,
@@ -165,9 +166,12 @@ class RealtimeDBAgent:
         await self._emit("intent_gatekeeper", f"Checking tenant scope & PII rules for '{policy.display_name}'...")
 
         q_low = state["question"].lower()
-        if re.search(r"\bupdate\s+\w+\s+set\b", q_low):
-            reason = "Blocked: Write SQL operations are strictly prohibited."
-            return {"status": "blocked", "guardrail_reason": reason, "answer": f"I cannot answer that request. {reason}"}
+        if re.search(r"\bupdate\s+\w+\s+set\b", q_low) or re.search(
+            r"(\bselect\b.+\bfrom\b|\bunion\b\s+(all\s+)?\bselect\b|\bpg_sleep\s*\(|--|/\*|\b1\s*=\s*1\b)",
+            q_low,
+        ):
+            reason = "Blocked: Raw SQL queries are not permitted in the chat input; please ask in plain English."
+            return {"status": "blocked", "guardrail_reason": reason, "answer": reason}
         for term in SENSITIVE_TERMS_GLOBAL:
             t_clean = term.strip()
             if re.search(rf"(?<!\w){re.escape(t_clean)}(?!\w)", q_low):
@@ -223,8 +227,12 @@ class RealtimeDBAgent:
             "1. Generate ONE read-only SELECT query (never SELECT *).\n"
             "2. Do NOT add a WHERE tenant_id = ... clause — the security layer injects tenant_id automatically.\n"
             "3. Never reference blocked/missing tables or columns.\n"
-            "4. If the user's question asks about a table/topic NOT in the authorized schema above "
-            "(for example, a dropped table or out-of-scope domain), return an empty string '' — NEVER substitute an unrelated table."
+            "4. Table selection rule: for questions about departments, floors, or available doctors/head doctors "
+            "(without mentioning appointments, dates, or booking status), ALWAYS query 'departments' (dept_name, head_doctor, floor), "
+            "NOT 'appointments'. For hotel room counts or rates, ALWAYS query 'hotels', NOT 'hotel_bookings'.\n"
+            "5. If the user's question asks about a table/topic NOT in the authorized schema above "
+            "(for example, a dropped table such as hotel_revenue or an out-of-scope domain), return an empty string '' — "
+            "NEVER substitute an unrelated table or approximate a missing metric (like calculating revenue from bookings * nightly_rate)."
         )
         redacted_q, redact_count = self.redactor.redact(state["tenant_id"], state["question"])
         if redact_count:
@@ -261,6 +269,8 @@ class RealtimeDBAgent:
     def _route_after_validate(self, state: DBState) -> str:
         if state["status"] == "validated":
             return "execute"
+        if not (state.get("generated_sql") or "").strip():
+            return "blocked"
         if any(
             marker in state["guardrail_reason"]
             for marker in ("Access Denied", "Security Violation", "Scope Violation")
@@ -305,13 +315,57 @@ class RealtimeDBAgent:
             return "retry"
         return "done"
 
+    @staticmethod
+    def _send_escalation_webhook(esc_id: str, tenant_id: str, query_id: str, reason: str) -> None:
+        import urllib.request
+
+        payload = json.dumps(
+            {"escalation_id": esc_id, "tenant_id": tenant_id, "query_id": query_id, "reason": reason[:200]}
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            settings.escalation_webhook_url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=3):
+                pass
+        except Exception as exc:
+            logger.warning("Escalation webhook failed for %s: %s", esc_id, exc)
+
     async def _node_finalize_answer(self, state: DBState) -> Dict[str, Any]:
         if state["status"] in ("blocked", "invalid_sql", "out_of_scope", "exec_error"):
             reason = state.get("guardrail_reason", "")
+            is_oos = state["status"] in ("out_of_scope", "exec_error") or (
+                state["status"] == "invalid_sql" and not (state.get("generated_sql") or "").strip()
+            )
             if state["status"] == "blocked":
                 answer = state.get("answer") or f"Blocked: {reason}"
-            elif not (state.get("generated_sql") or "").strip():
-                answer = "I checked the database, and that information is not available in your authorized scope."
+            elif is_oos:
+                esc_id = f"esc_{uuid.uuid4().hex[:8]}"
+                recorded = self.audit.record_escalation(
+                    escalation_id=esc_id,
+                    tenant_id=state["tenant_id"],
+                    query_id=state["query_id"],
+                    question=state["question"],
+                    reason=reason or "Out of authorized scope or missing table",
+                )
+                if recorded and settings.escalation_webhook_url:
+                    await asyncio.to_thread(
+                        self._send_escalation_webhook,
+                        esc_id,
+                        state["tenant_id"],
+                        state["query_id"],
+                        reason,
+                    )
+                if recorded:
+                    answer = (
+                        "I checked the database, and that information is not available in your authorized scope. "
+                        f"This request has been passed to the appropriate team (Reference: {esc_id})."
+                    )
+                else:
+                    answer = "I checked the database, and that information is not available in your authorized scope."
             else:
                 answer = state.get("answer") or (
                     f"I cannot complete that request from the database: {reason}"

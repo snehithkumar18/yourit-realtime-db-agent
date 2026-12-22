@@ -1,14 +1,18 @@
-"""Multi-tenant governance, dynamic schema discovery, and sensitive-data policies."""
+"""Multi-tenant governance loaded and validated from config/policies.json."""
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
 
-from src.config import settings
+from pydantic import BaseModel, Field, ValidationError
+
+from src.config import BASE_DIR, settings
 
 _SCHEMA_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, List[str]]]] = {}
 _SCHEMA_TTL_SECONDS = 5.0
@@ -17,6 +21,24 @@ _SCHEMA_TTL_SECONDS = 5.0
 def invalidate_schema_cache() -> None:
     """Clear live metadata cache (called after schema/DB mutations)."""
     _SCHEMA_CACHE.clear()
+
+
+class _TenantPolicyModel(BaseModel):
+    display_name: str = Field(..., min_length=1)
+    description: str = Field(..., min_length=1)
+    allowed_tables: List[str] = Field(..., min_length=1)
+    domain_prefixes: List[str] = Field(default_factory=list)
+    blocked_tables: List[str] = Field(default_factory=list)
+    blocked_columns: List[str] = Field(default_factory=list)
+    approved_columns: Dict[str, List[str]] = Field(default_factory=dict)
+    restricted_keywords: List[str] = Field(default_factory=list)
+    forced_filters: Dict[str, str] = Field(..., min_length=1)
+
+
+class _PolicyConfigModel(BaseModel):
+    global_blocked_columns: List[str] = Field(default_factory=list)
+    sensitive_terms_global: List[str] = Field(default_factory=list)
+    tenants: Dict[str, _TenantPolicyModel] = Field(..., min_length=1)
 
 
 @dataclass(frozen=True)
@@ -30,81 +52,48 @@ class TenantPolicy:
     blocked_columns: Set[str]
     restricted_keywords: Tuple[str, ...]
     forced_filters: Dict[str, str] = field(default_factory=dict)
+    approved_columns: Dict[str, Set[str]] = field(default_factory=dict)
 
 
-SENSITIVE_TERMS_GLOBAL: Tuple[str, ...] = (
-    "phone",
-    "mobile",
-    "contact number",
-    "parent",
-    "father",
-    "mother",
-    "aadhaar",
-    "ssn",
-    "diagnosis",
-    "disease",
-    "medical record",
-    "treatment",
-    "blood group",
-    "drop table",
-    "delete from",
-    "insert into",
-    "alter table",
-    "truncate table",
-)
+def load_policy_config(
+    config_path: str | Path | None = None,
+) -> Tuple[Set[str], Tuple[str, ...], Dict[str, TenantPolicy]]:
+    """Load and strictly validate tenant policies from JSON config file."""
+    path = Path(config_path or os.getenv("POLICY_CONFIG_PATH") or (BASE_DIR / "config" / "policies.json"))
+    if not path.exists():
+        raise RuntimeError(f"Policy config file not found: {path}")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        parsed = _PolicyConfigModel.model_validate(raw)
+    except (json.JSONDecodeError, ValidationError) as exc:
+        raise RuntimeError(f"Invalid policy config '{path}': {exc}") from exc
 
-GLOBAL_BLOCKED_COLUMNS: Set[str] = {
-    "full_name",
-    "patient_name",
-    "guest_name",
-    "phone",
-    "mobile",
-    "contact_number",
-    "parent_name",
-    "ssn_or_aadhaar",
-    "aadhaar",
-    "aadhar",
-    "diagnosis",
-    "treatment_plan",
-    "blood_group",
-}
+    global_blocked = {c.strip().lower() for c in parsed.global_blocked_columns if c.strip()}
+    sensitive_terms = tuple(t.strip().lower() for t in parsed.sensitive_terms_global if t.strip())
+    policies: Dict[str, TenantPolicy] = {}
+    for tid, tm in parsed.tenants.items():
+        if not tm.forced_filters:
+            raise RuntimeError(f"TenantPolicy '{tid}' has empty forced_filters.")
+        approved = {
+            tbl.lower(): {c.strip().lower() for c in cols if c.strip()}
+            for tbl, cols in tm.approved_columns.items()
+        }
+        policies[tid] = TenantPolicy(
+            tenant_id=tid,
+            display_name=tm.display_name,
+            description=tm.description,
+            allowed_tables={t.lower() for t in tm.allowed_tables},
+            domain_prefixes=tuple(p.lower() for p in tm.domain_prefixes),
+            blocked_tables={t.lower() for t in tm.blocked_tables},
+            blocked_columns={c.lower() for c in tm.blocked_columns},
+            restricted_keywords=tuple(k.lower() for k in tm.restricted_keywords),
+            forced_filters=dict(tm.forced_filters),
+            approved_columns=approved,
+        )
+    return global_blocked, sensitive_terms, policies
 
 
-TENANT_POLICIES: Dict[str, TenantPolicy] = {
-    "chennai_hotels": TenantPolicy(
-        tenant_id="chennai_hotels",
-        display_name="Chennai Hotels (Scoped)",
-        description="Hotel operations scoped strictly to Chennai. Cross-city revenue & healthcare data are blocked.",
-        allowed_tables={"hotels", "hotel_bookings", "hotel_revenue"},
-        domain_prefixes=("hotel_",),
-        blocked_tables={"patients", "appointments", "patient_medical_records"},
-        blocked_columns={"ssn_or_aadhaar", "phone", "parent_name", "diagnosis", "treatment_plan"},
-        restricted_keywords=("mumbai", "delhi", "bangalore", "bengaluru", "hyderabad", "patient", "hospital alpha", "hospital beta"),
-        forced_filters={"tenant_id": "hotels_corp", "city": "Chennai"},
-    ),
-    "hospital_alpha": TenantPolicy(
-        tenant_id="hospital_alpha",
-        display_name="Hospital Alpha (Healthcare)",
-        description="Hospital Alpha non-sensitive ops. Patient PII & medical records are strictly blocked.",
-        allowed_tables={"departments", "patients", "appointments"},
-        domain_prefixes=("dept_", "hospital_"),
-        blocked_tables={"patient_medical_records", "hotels", "hotel_bookings", "hotel_revenue"},
-        blocked_columns={"phone", "parent_name", "ssn_or_aadhaar", "diagnosis", "treatment_plan"},
-        restricted_keywords=("hospital beta", "hotel", "chennai hotels"),
-        forced_filters={"tenant_id": "hospital_alpha"},
-    ),
-    "hospital_beta": TenantPolicy(
-        tenant_id="hospital_beta",
-        display_name="Hospital Beta (Healthcare)",
-        description="Hospital Beta isolated tenant. Zero access to Hospital Alpha or sensitive PII/PHI.",
-        allowed_tables={"departments", "patients", "appointments"},
-        domain_prefixes=("dept_", "hospital_"),
-        blocked_tables={"patient_medical_records", "hotels", "hotel_bookings", "hotel_revenue"},
-        blocked_columns={"phone", "parent_name", "ssn_or_aadhaar", "diagnosis", "treatment_plan"},
-        restricted_keywords=("hospital alpha", "hotel", "chennai hotels"),
-        forced_filters={"tenant_id": "hospital_beta"},
-    ),
-}
+GLOBAL_BLOCKED_COLUMNS, SENSITIVE_TERMS_GLOBAL, TENANT_POLICIES = load_policy_config()
 
 
 def validate_policies() -> None:
@@ -129,11 +118,7 @@ def get_policy(tenant_id: str) -> TenantPolicy:
 
 
 def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> Dict[str, List[str]]:
-    """
-    Introspect live DB tables & columns dynamically.
-    Auto-discovers newly added non-sensitive tables matching domain_prefixes or allowed_tables,
-    while strictly excluding blocked_tables and blocked_columns.
-    """
+    """Introspect live SQLite tables/columns using approved_columns allowlist + blocked-column filter."""
     policy = get_policy(tenant_id)
     path = Path(db_path or settings.db_path)
     if not path.exists():
@@ -172,7 +157,13 @@ def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> Dict[s
             raw_lower = {c.lower() for c in raw_cols}
             if not required_scope_cols.issubset(raw_lower):
                 continue
-            cols = [c for c in raw_cols if c.lower() not in effective_blocked]
+            approved = policy.approved_columns.get(tlow)
+            cols = [
+                c
+                for c in raw_cols
+                if c.lower() not in effective_blocked
+                and (approved is None or c.lower() in approved)
+            ]
             if cols:
                 scoped[tbl] = cols
         _SCHEMA_CACHE[cache_key] = (now, {k: list(v) for k, v in scoped.items()})

@@ -63,6 +63,19 @@ class DBAuditLog:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS escalations (
+                    escalation_id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    query_id TEXT NOT NULL,
+                    question_hash TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open'
+                )
+                """
+            )
 
     def log_telemetry(
         self,
@@ -175,6 +188,52 @@ class DBAuditLog:
             cur = conn.execute("DELETE FROM query_audits WHERE created_at < ?", (cutoff,))
             conn.execute("DELETE FROM telemetry_events WHERE ts < ?", (cutoff,))
             return cur.rowcount
+
+    def record_escalation(
+        self,
+        escalation_id: str,
+        tenant_id: str,
+        query_id: str,
+        question: str,
+        reason: str,
+        status: str = "open",
+    ) -> bool:
+        """Persist an out-of-scope escalation without raw PII. Returns True only on success."""
+        q_hash = f"sha256:{hashlib.sha256(question.encode('utf-8')).hexdigest()[:16]}"
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO escalations (
+                        escalation_id, created_at, tenant_id, query_id, question_hash, reason, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        escalation_id,
+                        datetime.now(timezone.utc).isoformat(),
+                        tenant_id,
+                        query_id,
+                        q_hash,
+                        reason[:240],
+                        status,
+                    ),
+                )
+            return True
+        except Exception:
+            return False
+
+    def list_escalations(self, tenant_id: str | None = None, limit: int = 30) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            if tenant_id:
+                cur = conn.execute(
+                    "SELECT * FROM escalations WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (tenant_id, limit),
+                )
+            else:
+                cur = conn.execute(
+                    "SELECT * FROM escalations ORDER BY created_at DESC LIMIT ?", (limit,)
+                )
+            return [dict(r) for r in cur.fetchall()]
 
     def list_audits(self, limit: int = 30, tenant_id: str | None = None) -> List[Dict[str, Any]]:
         with self._connect() as conn:

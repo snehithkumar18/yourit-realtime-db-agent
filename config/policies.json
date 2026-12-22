@@ -1,0 +1,86 @@
+{
+  "global_blocked_columns": [
+    "full_name",
+    "patient_name",
+    "guest_name",
+    "phone",
+    "mobile",
+    "mobile_no",
+    "contact_number",
+    "parent_name",
+    "ssn_or_aadhaar",
+    "aadhaar",
+    "aadhar",
+    "diagnosis",
+    "treatment_plan",
+    "blood_group",
+    "health_status"
+  ],
+  "sensitive_terms_global": [
+    "phone",
+    "mobile",
+    "contact number",
+    "parent",
+    "father",
+    "mother",
+    "aadhaar",
+    "ssn",
+    "diagnosis",
+    "disease",
+    "medical record",
+    "treatment",
+    "blood group",
+    "drop table",
+    "delete from",
+    "insert into",
+    "alter table",
+    "truncate table"
+  ],
+  "tenants": {
+    "chennai_hotels": {
+      "display_name": "Chennai Hotels (Scoped)",
+      "description": "Hotels business scoped strictly to Chennai city only.",
+      "allowed_tables": ["hotels", "hotel_bookings", "hotel_revenue"],
+      "domain_prefixes": ["hotel_"],
+      "blocked_tables": ["patients", "appointments", "patient_medical_records"],
+      "blocked_columns": ["ssn_or_aadhaar", "phone", "parent_name", "diagnosis", "treatment_plan"],
+      "approved_columns": {
+        "hotels": ["hotel_id", "tenant_id", "hotel_name", "city", "rooms_total", "rooms_available", "nightly_rate_inr"],
+        "hotel_bookings": ["booking_id", "tenant_id", "hotel_id", "city", "check_in_date", "nights", "status"],
+        "hotel_revenue": ["rev_id", "tenant_id", "city", "month", "revenue_inr"]
+      },
+      "restricted_keywords": ["mumbai", "delhi", "bangalore", "bengaluru", "hyderabad", "patient", "hospital alpha", "hospital beta"],
+      "forced_filters": {"tenant_id": "hotels_corp", "city": "Chennai"}
+    },
+    "hospital_alpha": {
+      "display_name": "Hospital Alpha (Healthcare)",
+      "description": "Hospital Alpha non-sensitive ops. Patient PII & medical records are strictly blocked.",
+      "allowed_tables": ["departments", "patients", "appointments"],
+      "domain_prefixes": ["dept_", "hospital_"],
+      "blocked_tables": ["patient_medical_records", "hotels", "hotel_bookings", "hotel_revenue"],
+      "blocked_columns": ["phone", "parent_name", "ssn_or_aadhaar", "diagnosis", "treatment_plan"],
+      "approved_columns": {
+        "departments": ["dept_id", "tenant_id", "dept_name", "head_doctor", "floor"],
+        "patients": ["patient_id", "tenant_id", "city", "registered_date"],
+        "appointments": ["appt_id", "tenant_id", "patient_id", "dept_name", "doctor_name", "appt_date", "status"]
+      },
+      "restricted_keywords": ["hospital beta", "hotel", "chennai hotels"],
+      "forced_filters": {"tenant_id": "hospital_alpha"}
+    },
+    "hospital_beta": {
+      "display_name": "Hospital Beta (Healthcare)",
+      "description": "Hospital Beta isolated tenant. Zero access to Hospital Alpha or sensitive PII/PHI.",
+      "allowed_tables": ["departments", "patients", "appointments"],
+      "domain_prefixes": ["dept_", "hospital_"],
+      "blocked_tables": ["patient_medical_records", "hotels", "hotel_bookings", "hotel_revenue"],
+      "blocked_columns": ["phone", "parent_name", "ssn_or_aadhaar", "diagnosis", "treatment_plan"],
+      "approved_columns": {
+        "departments": ["dept_id", "tenant_id", "dept_name", "head_doctor", "floor"],
+        "patients": ["patient_id", "tenant_id", "city", "registered_date"],
+        "appointments": ["appt_id", "tenant_id", "patient_id", "dept_name", "doctor_name", "appt_date", "status"]
+      },
+      "restricted_keywords": ["hospital alpha", "hotel", "chennai hotels"],
+      "forced_filters": {"tenant_id": "hospital_beta"}
+    }
+  }
+}

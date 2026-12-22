@@ -61,22 +61,9 @@ async function loadMe() {
   const ffCode = document.createElement('code');
   ffCode.textContent = JSON.stringify(t.forced_filters || {});
   ffEl.appendChild(ffCode);
-
-  document.getElementById('mutatorCard').style.display = t.demo_mode ? 'block' : 'none';
 }
 
 function setQ(q) { document.getElementById('qInput').value = q; }
-
-async function mutate(action) {
-  const res = await fetch('/api/demo/mutate', {
-    method: 'POST',
-    headers: authHeaders({'Content-Type': 'application/json'}),
-    body: JSON.stringify({action})
-  });
-  const d = await res.json();
-  document.getElementById('mutateMsg').textContent = d.message || d.detail;
-  loadMe();
-}
 
 async function askAgent() {
   const question = document.getElementById('qInput').value.trim();
@@ -179,3 +166,20 @@ async function loadAudits() {
     tbody.appendChild(tr);
   }
 }
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('tabAgent').addEventListener('click', () => switchPage('agent'));
+  document.getElementById('tabAudit').addEventListener('click', () => switchPage('audit'));
+  document.getElementById('connectBtn').addEventListener('click', connectToken);
+  document.getElementById('askBtn').addEventListener('click', askAgent);
+  document.getElementById('refreshAuditsBtn').addEventListener('click', loadAudits);
+  document.getElementById('tokenInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') connectToken();
+  });
+  document.getElementById('qInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') askAgent();
+  });
+  document.querySelectorAll('.quick-q').forEach((btn) => {
+    btn.addEventListener('click', () => setQ(btn.dataset.q));
+  });
+});

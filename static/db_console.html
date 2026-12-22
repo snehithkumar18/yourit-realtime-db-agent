@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YourIT Live Database Console (Tenant-Scoped)</title>
+  <style>
+    :root { --bg: #0b1020; --card: #121a30; --border: #243052; --text: #e2e8f0; --muted: #94a3b8; --accent: #6366f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: 340px 1fr; gap: 16px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    input, select, textarea { width: 100%; background: #0d1426; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px; font-size: 13px; }
+    button { border: 0; border-radius: 8px; padding: 8px 12px; font-weight: 600; cursor: pointer; font-size: 12px; }
+    button.primary { background: var(--accent); color: #fff; }
+    button.sec { background: #1e2942; color: var(--text); border: 1px solid var(--border); margin: 4px 4px 0 0; }
+    button.danger { background: #7f1d1d; color: #fecaca; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); }
+    code { color: #93c5fd; font-size: 11px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+    .badge.ok { background: rgba(34,197,94,.18); color: #86efac; border: 1px solid #22c55e; }
+    .badge.err { background: rgba(239,68,68,.18); color: #fca5a5; border: 1px solid #ef4444; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+      <div>
+        <h2 style="margin:0">YourIT Live Database Console</h2>
+        <p style="margin:4px 0 0;font-size:13px;color:var(--muted)">Tenant-Scoped Real-Time CRUD • Same Security &amp; Audit Policies</p>
+      </div>
+      <a href="/" style="color:#93c5fd;font-size:13px;text-decoration:none">← Back to Chat Agent</a>
+    </div>
+
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h3 style="margin-top:0">1. Authenticate</h3>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <input id="tokenInput" type="password" placeholder="Paste Bearer token..." />
+            <button class="primary" id="connectBtn">Connect</button>
+          </div>
+          <div id="authStatus" style="font-size:12px;color:#fca5a5;margin-bottom:6px">Not authenticated.</div>
+          <div id="tenantName" style="font-weight:600;font-size:14px"></div>
+          <div style="margin-top:10px;font-size:12px">
+            <strong>Select Authorized Table:</strong>
+            <select id="tableSelect" style="margin-top:6px"></select>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0">2. Clean English Update (Preview &amp; Confirm)</h3>
+          <p style="font-size:12px;color:var(--muted);margin-top:0">Type in plain English (e.g., <em>"Set Marina Bay Grand available rooms to 35"</em>). Nothing changes until you confirm the preview.</p>
+          <textarea id="nlInput" rows="3" placeholder="Set Marina Bay Grand rooms_available to 35"></textarea>
+          <div style="margin-top:8px">
+            <button class="primary" id="nlPreviewBtn">Preview Change</button>
+          </div>
+          <div id="previewBox" style="display:none;margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:8px;background:#0d1426;font-size:12px">
+            <div id="previewSummary" style="font-weight:600;color:#93c5fd;margin-bottom:6px"></div>
+            <div id="previewWarning" style="display:none;color:#fcd34d;margin-bottom:8px;padding:6px;border:1px solid #f59e0b;border-radius:6px;background:rgba(245,158,11,.12)"></div>
+            <div id="previewBefore" style="color:var(--muted);margin-bottom:8px"></div>
+            <button class="primary" id="nlConfirmBtn">Confirm &amp; Execute</button>
+            <button class="sec" id="nlCancelBtn">Cancel</button>
+          </div>
+          <div id="nlMsg" style="font-size:12px;margin-top:8px"></div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0">3. Direct Structured Insert / Update</h3>
+          <p style="font-size:12px;color:var(--muted);margin-top:0">Only approved, non-PII columns are accepted. Scope filters (`tenant_id`/`city`) are forced by the server.</p>
+          <input id="editRowId" type="number" placeholder="Row ID (leave blank to INSERT; set to UPDATE)" style="margin-bottom:8px" />
+          <textarea id="jsonData" rows="4" placeholder='{"hotel_name": "Marina Bay Grand", "rooms_available": 25}'></textarea>
+          <div style="margin-top:8px">
+            <button class="primary" id="insertBtn">Insert Row</button>
+            <button class="sec" id="updateBtn">Update Row</button>
+          </div>
+          <div id="writeMsg" style="font-size:12px;margin-top:8px"></div>
+        </div>
+
+        <div class="card" id="schemaDemoCard" style="display:none">
+          <h3 style="margin-top:0">4. Schema Drift Tools</h3>
+          <button class="sec mutate-btn" data-mutate="drop_revenue_table">Drop hotel_revenue</button>
+          <button class="sec mutate-btn" data-mutate="restore_revenue_table">Restore hotel_revenue</button>
+          <button class="sec mutate-btn" data-mutate="add_promotions_table">Add hotel_promotions</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="card" style="overflow-x:auto">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <h3 style="margin:0" id="tableTitle">Live Table Rows</h3>
+            <button class="sec" id="refreshRowsBtn">Refresh Rows</button>
+          </div>
+          <table>
+            <thead id="rowsHead"></thead>
+            <tbody id="rowsBody"></tbody>
+          </table>
+        </div>
+
+        <div class="card" style="overflow-x:auto">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <h3 style="margin:0">Security Audit &amp; Write Log</h3>
+            <button class="sec" id="refreshAuditsBtn">Refresh Logs</button>
+          </div>
+          <table>
+            <thead>
+              <tr><th>Tenant</th><th>Action / Query</th><th>Status</th><th>Rows</th><th>SQL / Reason</th></tr>
+            </thead>
+            <tbody id="auditBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="/static/db_console.js"></script>
+</body>
+</html>

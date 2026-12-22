@@ -55,9 +55,17 @@ class Settings:
     pg_idle_in_tx_timeout_ms: int = int(os.getenv("PG_IDLE_IN_TX_TIMEOUT_MS", "10000"))
     audit_store_raw_question: bool = os.getenv("AUDIT_STORE_RAW_QUESTION", "false").strip().lower() == "true"
     audit_retention_days: int = int(os.getenv("AUDIT_RETENTION_DAYS", "30"))
+    escalation_webhook_url: str = os.getenv("ESCALATION_WEBHOOK_URL", "").strip()
     api_keys_json: Dict[str, str] = field(default_factory=_load_api_keys_json)
+    api_key_store_path: str = os.getenv(
+        "API_KEY_STORE_PATH", str(BASE_DIR / "database" / "api_keys.json")
+    ).strip()
     jwt_secret: str = os.getenv("JWT_SECRET", "").strip()
     jwt_audience: str = os.getenv("JWT_AUDIENCE", "yourit-db-agent").strip()
+    jwt_max_ttl_s: int = int(os.getenv("JWT_MAX_TTL_SECONDS", "86400"))
+    trusted_proxies: tuple[str, ...] = tuple(
+        x.strip() for x in os.getenv("TRUSTED_PROXIES", "").split(",") if x.strip()
+    )
     demo_mode: bool = os.getenv("DEMO_MODE", "").strip().lower() == "true"
 
     @property

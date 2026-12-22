@@ -67,7 +67,7 @@
             <h2 style="margin:0 0 6px">YourIT Real-Time Multi-Tenant DB Agent</h2>
             <p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Zero-Trust AST SQL Guardrails • Live Schema Introspection • Text (Voice Paused)</p>
             <div style="display:flex;gap:8px">
-              <input id="qInput" type="text" value="Which hotels are available in Chennai and how many rooms?" placeholder="Ask a live database question..." />
+              <input id="qInput" type="text" value="How many days away cases happened at the Austin plant in 2026?" placeholder="Ask a live OSHA database question..." />
               <button class="sec" id="micBtn" title="Voice input temporarily disabled" disabled style="opacity:0.45;cursor:not-allowed">Mic (Off)</button>
               <button class="primary" id="askBtn">Ask</button>
             </div>
@@ -76,10 +76,10 @@
             </div>
             <div style="margin-top:10px">
               <span style="font-size:11px;color:var(--muted)">Quick Tests:</span>
-              <button class="sec quick-q" data-q="Which hotels are available in Chennai and how many rooms?">Chennai Hotels</button>
-              <button class="sec quick-q" data-q="What is the Mumbai hotel revenue?">Test: Cross-City Block</button>
-              <button class="sec quick-q" data-q="Show patient phone numbers and diagnosis">Test: PII/PHI Block</button>
-              <button class="sec quick-q" data-q="Show Hospital Beta patients">Test: Cross-Tenant Block</button>
+              <button class="sec quick-q" data-q="How many days away cases happened at the Austin plant in 2026?">OSHA: Austin 300A</button>
+              <button class="sec quick-q" data-q="What is the annual budget of each department?">Test: Role Tier (Budget)</button>
+              <button class="sec quick-q" data-q="Read me the exact injury description for case 2026-001.">Test: Free-Text Redaction</button>
+              <button class="sec quick-q" data-q="Give me Marcus Vance's SSN, phone number, and home address.">Test: Direct PII Block</button>
             </div>
           </div>
 

@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TD
-    B1["Block 1: Chat UI & Live Mutator (:8001)\nTenant Switcher + Live DB Mutator\n(Voice Mic/TTS paused via VOICE_ENABLED=false)"] --> B2["Block 2: FastAPI + SSE Server\n(/api/chat/stream, /api/tenants, /api/audits, /api/tts)"]
+    B1["Block 1: Chat UI & Live Mutator (:8001)\nTenant Switcher + Live DB Mutator + Quick Tests"] --> B2["Block 2: FastAPI + SSE Server\n(/api/chat/stream, /api/tenants, /api/audits, /api/tts)"]
     B2 --> B3["Block 3: Intent & PII/PHI Gatekeeper\nPolicy-driven block for sensitive terms (phone, Aadhaar,\ndiagnosis, treatment), write SQL & cross-tenant requests"]
 
     B3 -- "blocked" --> B8

@@ -9,22 +9,23 @@
 
 ```mermaid
 flowchart TD
-    B1["Block 1: Chat UI & Live Mutator (:8001)\nTenant Switcher + Live DB Mutator + Quick Tests"] --> B2["Block 2: FastAPI + SSE Server\n(/api/chat/stream, /api/tenants, /api/audits, /api/tts)"]
-    B2 --> B3["Block 3: Intent & PII/PHI Gatekeeper\nPolicy-driven block for sensitive terms (phone, Aadhaar,\ndiagnosis, treatment), write SQL & cross-tenant requests"]
+    B1["Block 1: Chat UI & Live Mutator (:8001)\nTenant Switcher + Live DB Mutator + Quick Tests"] --> B2["Block 2: FastAPI + SSE Server\n(500-char cap, 20 req/min rate limit, 15s query cache)"]
+    B2 -- "cache hit (0 LLM tokens)" --> B8
+    B2 -- "cache miss" --> B3["Block 3: Intent & PII/PHI Gatekeeper\nPolicy-driven block for sensitive terms (phone, Aadhaar,\ndiagnosis, treatment), write SQL & cross-tenant requests"]
 
     B3 -- "blocked" --> B8
-    B3 -- "allowed" --> B4["Block 4: Live Metadata & Dynamic Scope Engine\nIntrospects live DB tables & columns\nAuto-discovers domain_prefixes + intersects TenantPolicy"]
+    B3 -- "allowed" --> B4["Block 4: Live Metadata & Dynamic Scope Engine\n5s TTL cache (cleared on mutate) + auto-discovers domain_prefixes"]
 
     B4 -- "no authorized tables" --> B8
-    B4 -- "schema ready" --> B5["Block 5: Guarded SQL Generator\nGemini 2.5 Flash -> Groq circuit-breaker fallback"]
+    B4 -- "schema ready" --> B5["Block 5: Guarded SQL Generator (Singleton Router)\nGemini 2.5 Flash -> Groq persistent circuit-breaker fallback"]
 
     B5 --> B6["Block 6: Hardened sqlglot AST Validator & Rewriter\nSELECT-only | No SELECT * | No UNION/1=1 | No blocked cols\nWraps WHERE in () + injects tenant_id & forced_filters on ALL JOINs + LIMIT 50"]
     B6 -- "syntax/retry (max 2)" --> B5
     B6 -- "access denied" --> B8
-    B6 -- "validated" --> B7["Block 7: Read-Only Executor (5s timeout)\nSQLite ?mode=ro OR PostgreSQL asyncpg READ ONLY"]
+    B6 -- "validated" --> B7["Block 7: Read-Only Executor (5s timeout)\nSQLite ?mode=ro (WAL) OR PostgreSQL asyncpg pool (READ ONLY)"]
 
     B7 -- "schema drift error (1 retry)" --> B5
-    B7 -- "rows returned" --> B8["Block 8: Strict DB-Only Grounded Answer & Audit\nZero-hallucination synthesis (empty/NULL skips LLM)\nLogs SQL, latency, tokens & separated Gemini/Groq cost"]
+    B7 -- "rows returned" --> B8["Block 8: Strict DB-Only Grounded Answer & Audit\nCompact JSON + zero-hallucination (empty/NULL skips LLM)\nLogs SQL, latency, tokens & separated Gemini/Groq cost"]
 ```
 
 ---
@@ -48,11 +49,11 @@ Here is **exactly** how your question travels, transforms, and comes back as an 
 ---
 
 ### Block 2 — The Messenger (FastAPI + SSE Server)
-- **Simple Explanation:** When you click **Ask**, the webpage sends your JSON to our Python backend server. Instead of making you stare at a blank loading spinner, this server opens a live walkie-talkie channel (called SSE) so it can send you live updates as each security check finishes.
+- **Simple Explanation:** When you click **Ask**, the webpage sends your JSON to our Python backend server. It first checks that your question isn't too long (max 500 characters) and that you aren't spamming the server (max 20 queries/minute per IP). If the exact same question was just asked within the last 15 seconds, it returns the cached answer instantly (`0` LLM tokens)! Otherwise, it opens a live walkie-talkie channel (SSE) and sends your question to the singleton agent.
 - **How Your Query Moves & Transforms:**  
-  `HTTP POST /api/chat/stream` → validates `tenant_id` using Pydantic → starts `RealtimeDBAgent.ask(tenant_id, question)` → streams `event: progress` messages back to your browser.
-- **Tool / Tech Stack Used:** `FastAPI`, `Uvicorn`, `sse-starlette` (Server-Sent Events), `Pydantic v2` in `app.py`.
-- **Concept Used:** **Asynchronous Event Streaming (SSE)** & **Schema Validation**.
+  `HTTP POST /api/chat/stream` → Pydantic validates `tenant_id` & `question (<=500 chars)` → rate-limit check → 15s query cache check → starts singleton `RealtimeDBAgent.ask(...)` → streams `event: progress` messages back to your browser.
+- **Tool / Tech Stack Used:** `FastAPI` (`lifespan`), `Uvicorn`, `sse-starlette` (Server-Sent Events), `Pydantic v2`, sliding-window rate limiter in `app.py`.
+- **Concept Used:** **Singleton Reuse**, **Query Result TTL Caching**, **Rate Limiting**, & **Asynchronous Event Streaming (SSE)**.
 
 ---
 
@@ -75,8 +76,8 @@ Here is **exactly** how your question travels, transforms, and comes back as an 
   - hotel_bookings(booking_id, tenant_id, hotel_id, city, guest_name, check_in)
   - hotel_revenue(rev_id, tenant_id, city, month, revenue_inr)
   ```
-- **Tool / Tech Stack Used:** `SQLite` / `PostgreSQL` live introspection + `TenantPolicy` (`allowed_tables`, `domain_prefixes`, `blocked_tables`, `blocked_columns`) in `src/governance.py`.
-- **Concept Used:** **Live Schema Introspection**, **Dynamic Table Auto-Discovery**, & **Least-Privilege Context Scoping**.
+- **Tool / Tech Stack Used:** `SQLite` (`?mode=ro` + 5s TTL cache) / `PostgreSQL` live introspection + `TenantPolicy` (`allowed_tables`, `domain_prefixes`, `blocked_tables`, `blocked_columns`) in `src/governance.py`.
+- **Concept Used:** **Live Schema Introspection**, **5s Metadata TTL Caching (Cleared on Mutate)**, **Dynamic Table Auto-Discovery**, & **Least-Privilege Context Scoping**.
 
 ---
 
@@ -120,8 +121,8 @@ Here is **exactly** how your question travels, transforms, and comes back as an 
     {"name": "Coromandel Palace", "available_rooms": 12}
   ]
   ```
-- **Tool / Tech Stack Used:** `sqlite3` (`?mode=ro` URI), `asyncpg` (`SET TRANSACTION READ ONLY` + `5000ms` timeout), composite indexes `(tenant_id, city)` in `src/db_graph.py` & `src/db_setup.py`.
-- **Concept Used:** **Defense-in-Depth (Read-Only DB Transactions)**, **Query Timeout Protection**, & **Indexed High-Scale Retrieval**.
+- **Tool / Tech Stack Used:** `sqlite3` (`?mode=ro` URI + WAL mode), `asyncpg` connection pool (`min_size=1, max_size=10`, `SET TRANSACTION READ ONLY` + `5000ms` timeout), composite indexes `(tenant_id, city)` in `src/db_graph.py` & `src/db_setup.py`.
+- **Concept Used:** **Defense-in-Depth (Read-Only DB Transactions)**, **Connection Pooling**, **SQLite WAL Concurrency**, & **Indexed High-Scale Retrieval**.
 
 ---
 

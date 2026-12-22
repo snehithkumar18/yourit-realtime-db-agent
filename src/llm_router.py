@@ -21,14 +21,17 @@ T = TypeVar("T", bound=BaseModel)
 TelemetryHook = Optional[Callable[[dict[str, Any]], Awaitable[None]]]
 
 _PRICING_PER_1M: dict[str, tuple[float, float]] = {
-    "gemini": (0.15, 0.60),
-    "groq": (0.20, 0.60),
+    "gemini:gemini-2.5-flash": (0.30, 2.50),
+    "groq:openai/gpt-oss-120b": (0.33, 0.71),
+    "groq:openai/gpt-oss-20b": (0.17, 0.36),
+    "gemini": (0.30, 2.50),
+    "groq": (0.33, 0.71),
 }
 
 
 def _estimate_cost(provider_name: str, in_tok: int, out_tok: int) -> float:
     family = "gemini" if provider_name.startswith("gemini") else "groq"
-    in_rate, out_rate = _PRICING_PER_1M.get(family, (0.20, 0.60))
+    in_rate, out_rate = _PRICING_PER_1M.get(provider_name) or _PRICING_PER_1M.get(family, (0.33, 0.71))
     return (in_tok * in_rate + out_tok * out_rate) / 1_000_000.0
 
 

@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from src.config import BASE_DIR, settings
 
@@ -25,13 +25,27 @@ def invalidate_schema_cache() -> None:
 class _TenantPolicyModel(BaseModel):
     display_name: str = Field(..., min_length=1)
     description: str = Field(..., min_length=1)
+    scope_mode: str = Field(default="tenant_rows")
     allowed_tables: list[str] = Field(..., min_length=1)
     domain_prefixes: list[str] = Field(default_factory=list)
     blocked_tables: list[str] = Field(default_factory=list)
     blocked_columns: list[str] = Field(default_factory=list)
+    exempt_global_blocked: list[str] = Field(default_factory=list)
     approved_columns: dict[str, list[str]] = Field(default_factory=dict)
+    masked_columns: dict[str, str] = Field(default_factory=dict)
+    redacted_columns: list[str] = Field(default_factory=list)
     restricted_keywords: list[str] = Field(default_factory=list)
-    forced_filters: dict[str, str] = Field(..., min_length=1)
+    forced_filters: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_scope_mode(self) -> "_TenantPolicyModel":
+        if self.scope_mode not in ("tenant_rows", "role_tables"):
+            raise ValueError(f"Invalid scope_mode '{self.scope_mode}'.")
+        if self.scope_mode == "tenant_rows" and not self.forced_filters:
+            raise ValueError("tenant_rows policy must define non-empty forced_filters.")
+        if self.scope_mode == "role_tables" and self.domain_prefixes:
+            raise ValueError("role_tables policy cannot use domain_prefixes.")
+        return self
 
 
 class _PolicyConfigModel(BaseModel):
@@ -52,6 +66,10 @@ class TenantPolicy:
     restricted_keywords: tuple[str, ...]
     forced_filters: dict[str, str] = field(default_factory=dict)
     approved_columns: dict[str, set[str]] = field(default_factory=dict)
+    scope_mode: str = "tenant_rows"
+    exempt_global_blocked: set[str] = field(default_factory=set)
+    masked_columns: dict[str, str] = field(default_factory=dict)
+    redacted_columns: set[str] = field(default_factory=set)
 
 
 def load_policy_config(
@@ -71,8 +89,12 @@ def load_policy_config(
     sensitive_terms = tuple(t.strip().lower() for t in parsed.sensitive_terms_global if t.strip())
     policies: dict[str, TenantPolicy] = {}
     for tid, tm in parsed.tenants.items():
-        if not tm.forced_filters:
+        if tm.scope_mode not in ("tenant_rows", "role_tables"):
+            raise RuntimeError(f"TenantPolicy '{tid}' has invalid scope_mode '{tm.scope_mode}'.")
+        if tm.scope_mode == "tenant_rows" and not tm.forced_filters:
             raise RuntimeError(f"TenantPolicy '{tid}' has empty forced_filters.")
+        if tm.scope_mode == "role_tables" and tm.domain_prefixes:
+            raise RuntimeError(f"TenantPolicy '{tid}' cannot use domain_prefixes in role_tables mode.")
         approved = {
             tbl.lower(): {c.strip().lower() for c in cols if c.strip()}
             for tbl, cols in tm.approved_columns.items()
@@ -88,6 +110,10 @@ def load_policy_config(
             restricted_keywords=tuple(k.lower() for k in tm.restricted_keywords),
             forced_filters=dict(tm.forced_filters),
             approved_columns=approved,
+            scope_mode=tm.scope_mode,
+            exempt_global_blocked={c.strip().lower() for c in tm.exempt_global_blocked if c.strip()},
+            masked_columns={k.strip().lower(): v.strip().lower() for k, v in tm.masked_columns.items() if k.strip()},
+            redacted_columns={c.strip().lower() for c in tm.redacted_columns if c.strip()},
         )
     return global_blocked, sensitive_terms, policies
 
@@ -96,9 +122,9 @@ GLOBAL_BLOCKED_COLUMNS, SENSITIVE_TERMS_GLOBAL, TENANT_POLICIES = load_policy_co
 
 
 def validate_policies() -> None:
-    """Ensure every tenant policy defines non-empty forced_filters."""
+    """Ensure every tenant_rows policy defines non-empty forced_filters."""
     for tid, p in TENANT_POLICIES.items():
-        if not p.forced_filters:
+        if p.scope_mode == "tenant_rows" and not p.forced_filters:
             raise RuntimeError(f"TenantPolicy '{tid}' has empty forced_filters (fail-closed violation).")
 
 
@@ -106,8 +132,8 @@ validate_policies()
 
 
 def get_effective_blocked_columns(policy: TenantPolicy) -> set[str]:
-    """Return the union of global blocked columns and tenant-specific blocked columns."""
-    return GLOBAL_BLOCKED_COLUMNS | {c.lower() for c in policy.blocked_columns}
+    """Return the union of global blocked columns (minus role exemptions) and tenant-specific blocked columns."""
+    return (GLOBAL_BLOCKED_COLUMNS - policy.exempt_global_blocked) | {c.lower() for c in policy.blocked_columns}
 
 
 def get_policy(tenant_id: str) -> TenantPolicy:

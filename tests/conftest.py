@@ -16,6 +16,8 @@ TEST_API_KEY_ALPHA = f"yrk_test_{secrets.token_hex(8)}"
 TEST_API_KEY_ALPHA_ADMIN = f"yrk_test_{secrets.token_hex(8)}"
 TEST_JWT_SECRET = f"test-jwt-secret-{secrets.token_hex(16)}"
 
+os.environ["DATABASE_URL"] = ""
+os.environ["PG_REDACTOR_URL"] = ""
 os.environ["REALTIME_DB_PATH"] = str(_TMP_DIR / "enterprise_test.db")
 os.environ["AUDIT_DB_PATH"] = str(_TMP_DIR / "audit_test.db")
 os.environ["API_KEYS_JSON"] = json.dumps(

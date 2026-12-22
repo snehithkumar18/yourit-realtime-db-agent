@@ -43,3 +43,8 @@ curl -X POST http://127.0.0.1:8001/api/chat/stream \
 ```bash
 pytest -v
 ```
+
+## Supabase OSHA Tracker POC (Role-Based Access)
+When connected to **Supabase (PostgreSQL)** via `DATABASE_URL` + `PG_REDACTOR_URL` using the restricted `agent_ro` (`NOSUPERUSER NOBYPASSRLS`, `SELECT`-only) role:
+- **`osha_standard_user`:** Accesses 10 operational OSHA tables & views (`establishments`, `departments`, `osha_300a_summaries`, `corrective_actions`, `osha_incidents`, `chemical_inventory`, `site_inspections`, `safety_training_records`, `v_osha_300_public`, `v_corrective_actions_public`). `employees`, `privacy_case_registry`, `employee_compensation_payroll`, `employee_medical_records`, and `witness_statements` are blocked at both the API/AST layer and PostgreSQL RLS. Free-text `injury_description` values are automatically PII-redacted (`[REDACTED_NAME]`, `[REDACTED_PHONE]`).
+- **`osha_hr_admin`:** Accesses all 16 OSHA tables & views via `app.tenant_id = 'osha_hr_admin'` RLS, with `ssn_encrypted_or_raw` masked as `***-**-XXXX` and all write operations (`DELETE`/`UPDATE`/`DROP`) blocked.

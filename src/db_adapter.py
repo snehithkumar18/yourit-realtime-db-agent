@@ -205,7 +205,7 @@ class PostgresAdapter(DatabaseAdapter):
                 FROM information_schema.columns c
                 JOIN information_schema.tables t
                   ON c.table_schema = t.table_schema AND c.table_name = t.table_name
-                WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
+                WHERE c.table_schema = 'public' AND t.table_type IN ('BASE TABLE', 'VIEW')
                 ORDER BY c.table_name, c.ordinal_position
                 """
             )
@@ -224,14 +224,23 @@ class PostgresAdapter(DatabaseAdapter):
                 await conn.execute(
                     f"SET LOCAL idle_in_transaction_session_timeout = {int(self._cfg.pg_idle_in_tx_timeout_ms)}"
                 )
-                tenant_val = policy.forced_filters.get("tenant_id", "")
+                tenant_val = policy.forced_filters.get("tenant_id") or policy.tenant_id
                 await conn.execute("SELECT set_config('app.tenant_id', $1, true)", tenant_val)
                 city_val = policy.forced_filters.get("city", "")
                 await conn.execute("SELECT set_config('app.city', $1, true)", city_val)
 
                 cur = await conn.cursor(sql)
                 recs = await cur.fetch(self._cfg.max_rows_limit + 1)
-                return [dict(r) for r in recs[: self._cfg.max_rows_limit]]
+                out: list[dict[str, Any]] = []
+                for r in recs[: self._cfg.max_rows_limit]:
+                    row_d = {}
+                    for k, v in dict(r).items():
+                        if v is None or isinstance(v, (str, int, float, bool)):
+                            row_d[k] = v
+                        else:
+                            row_d[k] = str(v)
+                    out.append(row_d)
+                return out
 
     async def close(self) -> None:
         if self._pool is not None:

@@ -175,6 +175,8 @@ class RealtimeDBAgent:
             return {"status": "blocked", "guardrail_reason": reason, "answer": reason}
         for term in SENSITIVE_TERMS_GLOBAL:
             t_clean = term.strip()
+            if t_clean == "ssn" and "ssn_encrypted_or_raw" in policy.masked_columns:
+                continue
             if re.search(rf"(?<!\w){re.escape(t_clean)}(?!\w)", q_low):
                 reason = "Blocked: Access to sensitive PII/PHI or write operations is strictly prohibited."
                 return {
@@ -292,6 +294,7 @@ class RealtimeDBAgent:
                 {k: v for k, v in r.items() if k.lower() not in blocked_cols}
                 for r in rows
             ]
+            rows = await self.redactor.aredact_rows(policy, rows)
             dt_ms = (time.perf_counter() - t0) * 1000.0
             self.audit.log_telemetry(
                 query_id=state["query_id"],

@@ -13,6 +13,8 @@ from src.governance import get_policy
 
 _PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\-\s]{7,15}\d)(?!\w)")
 _AADHAAR_RE = re.compile(r"(?:\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b|\bAADHAAR-[A-Z0-9\-]+\b)", re.IGNORECASE)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 
 _STOP_CAP_WORDS: set[str] = {
     "the", "in", "on", "at", "for", "and", "or", "there", "here", "this", "that",
@@ -60,6 +62,16 @@ class PIIRedactor:
                         for part in re.split(r"\s+", s):
                             if len(part) >= 4:
                                 terms.add(part)
+            if policy.scope_mode == "role_tables" and "employees" in existing:
+                for col in ("full_name", "phone_number", "personal_email"):
+                    rows = conn.execute(f"SELECT DISTINCT {col} FROM employees").fetchall()
+                    for (val,) in rows:
+                        s = str(val or "").strip()
+                        if len(s) >= 4:
+                            terms.add(s)
+                        for part in re.split(r"\s+", s):
+                            if len(part) >= 4:
+                                terms.add(part)
         finally:
             conn.close()
         return sorted(terms, key=len, reverse=True)
@@ -80,11 +92,31 @@ class PIIRedactor:
                 await conn.execute(
                     "SELECT set_config('app.city', $1, true)", policy.forced_filters.get("city", "")
                 )
+                existing = {
+                    r["table_name"].lower()
+                    for r in await conn.fetch(
+                        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+                    )
+                }
                 for tbl, cols in (("patients", ("full_name", "parent_name", "phone")), ("hotel_bookings", ("guest_name",))):
+                    if tbl not in existing:
+                        continue
                     for col in cols:
                         rows = await conn.fetch(
                             f"SELECT DISTINCT {col} FROM {tbl} WHERE tenant_id = $1", db_tenant
                         )
+                        for r in rows:
+                            s = str(r[0] or "").strip()
+                            if len(s) >= 4:
+                                terms.add(s)
+                            for part in re.split(r"\s+", s):
+                                if len(part) >= 4:
+                                    terms.add(part)
+                if policy.scope_mode == "role_tables" and ("employees" in existing or "v_employees_hr_masked" in existing):
+                    await conn.execute("SELECT set_config('app.tenant_id', 'osha_hr_admin', true)")
+                    src_tbl = "employees" if "employees" in existing else "v_employees_hr_masked"
+                    for col in ("full_name", "phone_number", "personal_email"):
+                        rows = await conn.fetch(f"SELECT DISTINCT {col} FROM {src_tbl}")
                         for r in rows:
                             s = str(r[0] or "").strip()
                             if len(s) >= 4:
@@ -152,6 +184,55 @@ class PIIRedactor:
         """Async version for FastAPI/LangGraph event loop."""
         await self.arefresh_if_needed(tenant_id)
         return self._apply_redaction(tenant_id, text)
+
+    def _apply_output_redaction(self, tenant_id: str, text: str) -> str:
+        """Mask SSNs, emails, phones, and known DB names in free-text output columns."""
+        if not text:
+            return text
+        out = _SSN_RE.sub("[REDACTED_SSN]", text)
+        out = _EMAIL_RE.sub("[REDACTED_EMAIL]", out)
+        out = _PHONE_RE.sub("[REDACTED_PHONE]", out)
+        out = _AADHAAR_RE.sub("[REDACTED_ID]", out)
+        for pat in self._terms_by_tenant.get(tenant_id, []):
+            out = pat.sub("[REDACTED_NAME]", out)
+        return out
+
+    @staticmethod
+    def _mask_value(mode: str, val: Any) -> Any:
+        if val is None:
+            return None
+        s = str(val).strip()
+        if mode == "ssn_last4":
+            digits = re.sub(r"\D", "", s)
+            last4 = digits[-4:] if len(digits) >= 4 else "XXXX"
+            return f"***-**-{last4}"
+        return "***"
+
+    def redact_rows(self, policy: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Apply policy masked_columns and redacted_columns to DB rows."""
+        if not rows or (not policy.masked_columns and not policy.redacted_columns):
+            return rows
+        if policy.redacted_columns:
+            self.refresh_if_needed(policy.tenant_id)
+        cleaned: list[dict[str, Any]] = []
+        for r in rows:
+            nr = dict(r)
+            for k, v in list(nr.items()):
+                kl = k.lower()
+                if kl in policy.masked_columns:
+                    nr[k] = self._mask_value(policy.masked_columns[kl], v)
+                elif kl in policy.redacted_columns and isinstance(v, str):
+                    nr[k] = self._apply_output_redaction(policy.tenant_id, v)
+            cleaned.append(nr)
+        return cleaned
+
+    async def aredact_rows(self, policy: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Async wrapper for redact_rows."""
+        if not rows or (not policy.masked_columns and not policy.redacted_columns):
+            return rows
+        if policy.redacted_columns:
+            await self.arefresh_if_needed(policy.tenant_id)
+        return self.redact_rows(policy, rows)
 
 
 def verify_and_ground_answer(

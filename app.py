@@ -18,14 +18,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
 from src.auth import Principal, require_principal, validate_auth_config
-from src.config import BASE_DIR, settings
+from src.config import BASE_DIR, settings, validate_runtime_config
 from src.db_graph import RealtimeDBAgent, invalidate_query_cache
 from src.db_setup import init_enterprise_db
-from src.governance import get_live_scoped_schema, get_policy, invalidate_schema_cache
+from src.governance import get_policy, invalidate_schema_cache
 
 logger = logging.getLogger(__name__)
 
-init_enterprise_db()
+validate_runtime_config()
+if settings.active_backend == "sqlite":
+    init_enterprise_db()
 validate_auth_config()
 
 _agent: RealtimeDBAgent | None = None
@@ -39,6 +41,8 @@ _principal_hits: Dict[str, Deque[float]] = defaultdict(deque)
 async def lifespan(_app: FastAPI):
     global _agent
     _agent = RealtimeDBAgent()
+    await _agent.db.startup_check()
+    _agent.audit.purge_old_audits()
     try:
         yield
     finally:
@@ -87,13 +91,14 @@ async def home() -> FileResponse:
 @app.get("/api/me")
 async def get_me(principal: Principal = Depends(require_principal)) -> JSONResponse:
     p = get_policy(principal.tenant_id)
+    live_schema = await _get_agent().get_schema(p.tenant_id)
     return JSONResponse(
         {
             "subject": principal.subject,
             "tenant_id": p.tenant_id,
             "display_name": p.display_name,
             "description": p.description,
-            "live_schema": get_live_scoped_schema(p.tenant_id),
+            "live_schema": live_schema,
             "forced_filters": p.forced_filters,
             "demo_mode": settings.demo_mode,
         }
@@ -112,7 +117,7 @@ async def demo_mutate(
     req: MutateRequest, principal: Principal = Depends(require_principal)
 ) -> JSONResponse:
     """Live DB mutator to demonstrate real-time updates & schema drift handling (DEMO_MODE only)."""
-    if not settings.demo_mode:
+    if not settings.demo_mode or settings.active_backend != "sqlite":
         raise HTTPException(status_code=404, detail="Not found")
     _ = principal
     conn = sqlite3.connect(settings.db_path)

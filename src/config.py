@@ -46,10 +46,44 @@ class Settings:
     ).strip()
     max_rows_limit: int = int(os.getenv("MAX_ROWS_LIMIT", "50"))
     sql_timeout_s: float = float(os.getenv("SQL_TIMEOUT_S", "5.0"))
+    app_env: str = os.getenv("APP_ENV", "development").strip().lower()
+    db_backend: str = os.getenv("DB_BACKEND", "").strip().lower()
+    pg_pool_min_size: int = int(os.getenv("PG_POOL_MIN_SIZE", "1"))
+    pg_pool_max_size: int = int(os.getenv("PG_POOL_MAX_SIZE", "10"))
+    pg_introspect_url: str = os.getenv("PG_INTROSPECT_URL", "").strip()
+    pg_lock_timeout_ms: int = int(os.getenv("PG_LOCK_TIMEOUT_MS", "2000"))
+    pg_idle_in_tx_timeout_ms: int = int(os.getenv("PG_IDLE_IN_TX_TIMEOUT_MS", "10000"))
+    audit_store_raw_question: bool = os.getenv("AUDIT_STORE_RAW_QUESTION", "false").strip().lower() == "true"
+    audit_retention_days: int = int(os.getenv("AUDIT_RETENTION_DAYS", "30"))
     api_keys_json: Dict[str, str] = field(default_factory=_load_api_keys_json)
     jwt_secret: str = os.getenv("JWT_SECRET", "").strip()
     jwt_audience: str = os.getenv("JWT_AUDIENCE", "yourit-db-agent").strip()
     demo_mode: bool = os.getenv("DEMO_MODE", "").strip().lower() == "true"
 
+    @property
+    def active_backend(self) -> str:
+        if self.db_backend:
+            return self.db_backend
+        return "postgres" if self.database_url.startswith("postgres") else "sqlite"
+
 
 settings = Settings()
+
+
+def validate_runtime_config(cfg: Settings | None = None) -> None:
+    """Validate backend consistency and production security requirements."""
+    c = cfg or settings
+    if c.db_backend == "sqlite" and c.database_url:
+        raise RuntimeError("Invalid config: DB_BACKEND=sqlite cannot be used with DATABASE_URL set.")
+    if c.db_backend == "postgres" and not c.database_url:
+        raise RuntimeError("Invalid config: DB_BACKEND=postgres requires DATABASE_URL.")
+    if c.db_backend and c.db_backend not in ("sqlite", "postgres"):
+        raise RuntimeError(f"Unsupported DB_BACKEND: '{c.db_backend}'.")
+
+    if c.app_env == "production":
+        if c.demo_mode:
+            raise RuntimeError("Production startup refused: DEMO_MODE=true is forbidden in production.")
+        if not c.database_url.startswith("postgres"):
+            raise RuntimeError("Production startup refused: DATABASE_URL (PostgreSQL) is required.")
+        if len(c.jwt_secret) < 32:
+            raise RuntimeError("Production startup refused: JWT_SECRET must be at least 32 characters.")

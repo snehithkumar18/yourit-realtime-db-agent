@@ -1,0 +1,39 @@
+name: CI Security & Postgres RLS Suite
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_password
+          POSTGRES_DB: yourit_enterprise
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest
+      - name: Check schema documentation drift
+        run: python scripts/generate_schema_doc.py --check
+      - name: Run unit, auth, and PostgreSQL RLS tests
+        env:
+          TEST_POSTGRES_ADMIN_URL: postgresql://postgres:postgres_password@127.0.0.1:5432/yourit_enterprise
+          TEST_POSTGRES_AGENT_URL: postgresql://agent_ro:agent_ro_pass@127.0.0.1:5432/yourit_enterprise
+        run: python -m pytest -v

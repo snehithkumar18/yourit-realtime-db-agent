@@ -161,9 +161,12 @@ Here is **exactly** how your question travels, transforms, and comes back as an 
 
 ## 4. Resource, Infrastructure & Operational Cost Optimizations
 
-- **Singleton Agent & Persistent Circuit Breaker (`app.py`, `src/db_graph.py`):** Reuses one compiled LangGraph `StateGraph`, `MultiLLMRouter`, and HTTP client pool across all requests via FastAPI `lifespan` + `contextvars`, preserving `429`/`503` cooldown state across requests.
-- **PostgreSQL Connection Pooling (`src/db_graph.py`):** Uses a shared `asyncpg` pool (`min_size=1, max_size=10`) instead of opening/closing TCP+TLS connections per query.
-- **Schema & Query TTL Caching (`src/governance.py`, `src/db_graph.py`):** 5-second live metadata cache and 15-second identical-query cache (both invalidated immediately on `/api/demo/mutate`), saving 100% of LLM tokens on repeat queries.
+- **Singleton Agent & Persistent Circuit Breaker (`app.py`, `src/db_graph.py`):** Reuses one compiled LangGraph `StateGraph` and `MultiLLMRouter` across all requests via FastAPI `lifespan` + `contextvars`, preserving `429`/`503` cooldown state and HTTP keep-alive connections.
+- **Unified Database Adapter (`src/db_adapter.py`):** Single active backend (`PostgresAdapter` for production, `SQLiteAdapter` for local POC) handles both schema introspection (`information_schema` or `sqlite_master`) and query execution in the matching SQL dialect.
+- **PostgreSQL RLS & Column Grants (`src/pg_setup.py`):** Enforces `ENABLE/FORCE ROW LEVEL SECURITY` (`app.tenant_id`, `app.city`), column-level `SELECT` grants (omitting PII/PHI columns like `full_name`, `guest_name`, `phone`), non-superuser `agent_ro` verification via `pg_roles`, and `asyncpg` pooling (`PG_POOL_MIN_SIZE`/`PG_POOL_MAX_SIZE`).
+- **Real Query Timeouts & Cursor Caps (`src/db_adapter.py`):** PostgreSQL sets `statement_timeout`, `lock_timeout`, and `idle_in_transaction_session_timeout`; SQLite enforces execution deadlines via `set_progress_handler` and caps cursor reads at `MAX_ROWS_LIMIT + 1`.
+- **Bounded LRU Caches (`src/db_graph.py`):** 5-second adapter-keyed metadata cache and 500-entry / 15-second LRU answer cache (invalidated on `/api/demo/mutate`), with `cache_hit` entries recorded in the audit log.
+- **Privacy-Preserving Audit Log (`src/audit_db.py`):** Stores SHA-256 hashed questions by default (`AUDIT_STORE_RAW_QUESTION=false`) and purges rows older than `AUDIT_RETENTION_DAYS`.
 - **Compact JSON Prompts (`src/db_graph.py`):** Uses `json.dumps(rows, separators=(",", ":"))` to cut `grounded_answer` input tokens by ~30%.
-- **SQLite WAL Mode (`src/db_setup.py`, `src/audit_db.py`):** Enables `PRAGMA journal_mode=WAL` and `synchronous=NORMAL` so concurrent `?mode=ro` reads never block on audit or mutator writes.
-- **Quota Protection (`app.py`):** Enforces `max_length=500` on `ChatRequest.question` and a sliding-window rate limit (`20 queries/minute` per IP) on `/api/chat/stream`.
+- **Production Startup Guard (`src/config.py`):** When `APP_ENV=production`, refuses startup if `DEMO_MODE=true`, `DATABASE_URL` is missing, `JWT_SECRET < 32` chars, or the Postgres role has `rolsuper` / `rolbypassrls`.
+- **Quota Protection (`app.py`):** Enforces `max_length=500` on `ChatRequest.question` and a sliding-window rate limit (`20 queries/minute` per authenticated `principal.subject`) on `/api/chat/stream`.

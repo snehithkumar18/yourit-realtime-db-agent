@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -126,6 +127,11 @@ class DBAuditLog:
             gem_cost = by_p["gemini"][1] if "gemini" in by_p else None
             groq_cost = by_p["groq"][1] if "groq" in by_p else None
 
+            stored_q = (
+                question
+                if settings.audit_store_raw_question
+                else f"sha256:{hashlib.sha256(question.encode('utf-8')).hexdigest()[:16]} (len={len(question)})"
+            )
             conn.execute(
                 """
                 INSERT OR REPLACE INTO query_audits (
@@ -138,7 +144,7 @@ class DBAuditLog:
                     query_id,
                     datetime.now(timezone.utc).isoformat(),
                     tenant_id,
-                    question,
+                    stored_q,
                     generated_sql,
                     safe_sql,
                     status,
@@ -150,6 +156,15 @@ class DBAuditLog:
                     groq_cost,
                 ),
             )
+
+    def purge_old_audits(self, retention_days: int | None = None) -> int:
+        """Delete audit & telemetry rows older than retention_days."""
+        days = retention_days if retention_days is not None else settings.audit_retention_days
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM query_audits WHERE created_at < ?", (cutoff,))
+            conn.execute("DELETE FROM telemetry_events WHERE ts < ?", (cutoff,))
+            return cur.rowcount
 
     def list_audits(self, limit: int = 30, tenant_id: str | None = None) -> List[Dict[str, Any]]:
         with self._connect() as conn:

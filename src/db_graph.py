@@ -6,21 +6,20 @@ import asyncio
 import contextvars
 import json
 import logging
-import sqlite3
 import time
 import uuid
+from collections import OrderedDict
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
 
 from src.audit_db import DBAuditLog
-from src.config import settings
+from src.db_adapter import DatabaseAdapter, create_adapter
 from src.governance import (
     SENSITIVE_TERMS_GLOBAL,
     TenantPolicy,
     get_effective_blocked_columns,
-    get_live_scoped_schema,
     get_policy,
 )
 from src.llm_router import MultiLLMRouter
@@ -32,13 +31,18 @@ ProgressHook = Optional[Callable[[Dict[str, Any]], Awaitable[None]]]
 _cv_query_id: contextvars.ContextVar[str] = contextvars.ContextVar("db_query_id", default="")
 _cv_progress: contextvars.ContextVar[ProgressHook] = contextvars.ContextVar("db_progress", default=None)
 
-_ANSWER_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+_ANSWER_CACHE: "OrderedDict[Tuple[str, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_ANSWER_CACHE_MAX = 500
 _ANSWER_TTL_SECONDS = 15.0
+
+_SCHEMA_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, List[str]]]] = {}
+_SCHEMA_TTL_SECONDS = 5.0
 
 
 def invalidate_query_cache() -> None:
-    """Clear cached query answers (called after DB/schema mutations)."""
+    """Clear cached query answers and adapter schema cache (called after DB/schema mutations)."""
     _ANSWER_CACHE.clear()
+    _SCHEMA_CACHE.clear()
 
 
 class IntentDecision(BaseModel):
@@ -73,12 +77,22 @@ class DBState(TypedDict):
 class RealtimeDBAgent:
     """Multi-tenant, schema-aware, zero-trust LangGraph SQL agent (reusable singleton)."""
 
-    def __init__(self, on_progress: ProgressHook = None) -> None:
+    def __init__(self, on_progress: ProgressHook = None, adapter: DatabaseAdapter | None = None) -> None:
         self.audit = DBAuditLog()
+        self.db: DatabaseAdapter = adapter or create_adapter()
         self.llm = MultiLLMRouter(on_telemetry=self._on_llm_tel)
         self._default_progress = on_progress
-        self._pg_pool: Any = None
         self.graph = self._build_graph()
+
+    async def get_schema(self, tenant_id: str) -> Dict[str, List[str]]:
+        key = (tenant_id, self.db.identity)
+        now = time.monotonic()
+        cached = _SCHEMA_CACHE.get(key)
+        if cached and (now - cached[0]) < _SCHEMA_TTL_SECONDS:
+            return {k: list(v) for k, v in cached[1].items()}
+        live = await self.db.introspect(tenant_id)
+        _SCHEMA_CACHE[key] = (now, {k: list(v) for k, v in live.items()})
+        return live
 
     async def _on_llm_tel(self, ev: Dict[str, Any]) -> None:
         qid = _cv_query_id.get()
@@ -107,9 +121,7 @@ class RealtimeDBAgent:
             await hook(payload)
 
     async def close(self) -> None:
-        if self._pg_pool is not None:
-            await self._pg_pool.close()
-            self._pg_pool = None
+        await self.db.close()
 
     def _build_graph(self):
         g = StateGraph(DBState)
@@ -167,7 +179,7 @@ class RealtimeDBAgent:
 
     async def _node_load_metadata(self, state: DBState) -> Dict[str, Any]:
         t0 = time.perf_counter()
-        live = get_live_scoped_schema(state["tenant_id"])
+        live = await self.get_schema(state["tenant_id"])
         dt_ms = (time.perf_counter() - t0) * 1000.0
         self.audit.log_telemetry(
             query_id=state["query_id"],
@@ -194,8 +206,9 @@ class RealtimeDBAgent:
         schema_desc = "\n".join(
             f"- {tbl}({', '.join(cols)})" for tbl, cols in state["live_schema"].items()
         )
+        dialect_label = "PostgreSQL" if self.db.dialect == "postgres" else "SQLite"
         system = (
-            "You are an enterprise SQLite SELECT query generator.\n"
+            f"You are an enterprise {dialect_label} SELECT query generator.\n"
             f"Active Tenant: {policy.display_name} ({policy.description})\n"
             f"ONLY use these authorized tables and columns:\n{schema_desc}\n\n"
             "Rules:\n"
@@ -216,7 +229,7 @@ class RealtimeDBAgent:
     async def _node_validate_sql(self, state: DBState) -> Dict[str, Any]:
         policy = get_policy(state["tenant_id"])
         is_safe, safe_sql, reason = validate_and_rewrite_sql(
-            state["generated_sql"], policy, state["live_schema"]
+            state["generated_sql"], policy, state["live_schema"], dialect=self.db.dialect
         )
         self.audit.log_telemetry(
             query_id=state["query_id"],
@@ -244,37 +257,11 @@ class RealtimeDBAgent:
 
     async def _node_execute_sql(self, state: DBState) -> Dict[str, Any]:
         t0 = time.perf_counter()
-
-        async def _run_pg() -> List[Dict[str, Any]]:
-            import asyncpg
-
-            if self._pg_pool is None:
-                self._pg_pool = await asyncpg.create_pool(
-                    settings.database_url, min_size=1, max_size=10, timeout=settings.sql_timeout_s
-                )
-            async with self._pg_pool.acquire() as conn:
-                async with conn.transaction(readonly=True):
-                    await conn.execute(f"SET LOCAL statement_timeout = {int(settings.sql_timeout_s * 1000)}")
-                    recs = await conn.fetch(state["safe_sql"])
-                    return [dict(r) for r in recs]
-
-        def _run_ro() -> List[Dict[str, Any]]:
-            uri = f"file:{settings.db_path}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True, timeout=settings.sql_timeout_s)
-            conn.row_factory = sqlite3.Row
-            try:
-                cur = conn.execute(state["safe_sql"])
-                return [dict(r) for r in cur.fetchall()]
-            finally:
-                conn.close()
-
+        policy = get_policy(state["tenant_id"])
         try:
-            if settings.database_url.startswith("postgres"):
-                rows = await _run_pg()
-            else:
-                rows = await asyncio.to_thread(_run_ro)
+            rows = await self.db.execute(state["safe_sql"], policy)
             # Strip any blocked columns defensively before rows enter state/LLM/cache
-            blocked_cols = get_effective_blocked_columns(get_policy(state["tenant_id"]))
+            blocked_cols = get_effective_blocked_columns(policy)
             rows = [
                 {k: v for k, v in r.items() if k.lower() not in blocked_cols}
                 for r in rows
@@ -289,7 +276,7 @@ class RealtimeDBAgent:
             await self._emit("execute_sql", f"Read-only query returned {len(rows)} rows ({dt_ms:.1f} ms)")
             return {"rows": rows, "status": "executed"}
         except Exception as exc:
-            logger.warning("SQL execution error (schema drift?): %s", exc)
+            logger.warning("SQL execution error (timeout or schema drift): %s", exc)
             return {
                 "rows": [],
                 "status": "exec_error",
@@ -353,8 +340,20 @@ class RealtimeDBAgent:
             now = time.monotonic()
             cached = _ANSWER_CACHE.get(cache_key)
             if cached and (now - cached[0]) < _ANSWER_TTL_SECONDS:
+                _ANSWER_CACHE.move_to_end(cache_key)
                 res = dict(cached[1])
                 res["query_id"] = qid
+                self.audit.record_query(
+                    query_id=qid,
+                    tenant_id=tenant_id,
+                    question=question,
+                    generated_sql=res.get("generated_sql", ""),
+                    safe_sql=res.get("safe_sql", ""),
+                    status="cache_hit",
+                    guardrail_reason="Served from bounded LRU cache",
+                    row_count=len(res.get("rows", [])),
+                    duration_ms=0.1,
+                )
                 await self._emit("cache_hit", "Returned cached verified result (0 LLM tokens used)")
                 return res  # type: ignore[return-value]
 
@@ -375,6 +374,9 @@ class RealtimeDBAgent:
             res = await self.graph.ainvoke(initial)
             if res.get("status") == "executed":
                 _ANSWER_CACHE[cache_key] = (now, dict(res))
+                _ANSWER_CACHE.move_to_end(cache_key)
+                while len(_ANSWER_CACHE) > _ANSWER_CACHE_MAX:
+                    _ANSWER_CACHE.popitem(last=False)
             return res
         finally:
             _cv_query_id.reset(t_qid)

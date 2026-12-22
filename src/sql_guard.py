@@ -41,10 +41,12 @@ def validate_and_rewrite_sql(
     raw_sql: str,
     policy: TenantPolicy,
     live_schema: Dict[str, List[str]],
+    dialect: str = "sqlite",
 ) -> Tuple[bool, str, str]:
     """
     Validate SQL via AST and deterministically inject tenant/scope filters + LIMIT.
-    Blocks UNION, tautologies, SELECT *, blocked tables/cols, and enforces scope on ALL joined tables.
+    Blocks UNION, tautologies, SELECT *, unapproved functions, blocked tables/cols,
+    and enforces scope on ALL joined tables using the active SQL dialect.
     """
     sql_text = (raw_sql or "").strip().rstrip(";")
     if not sql_text:
@@ -53,7 +55,7 @@ def validate_and_rewrite_sql(
         return False, "", "Security Violation: SQL comments are not permitted."
 
     try:
-        statements = sqlglot.parse(sql_text, read="sqlite")
+        statements = sqlglot.parse(sql_text, read=dialect)
     except Exception as exc:
         return False, "", f"SQL syntax error: {exc}"
 
@@ -154,4 +156,4 @@ def validate_and_rewrite_sql(
         except Exception:
             stmt.limit(max_lim, copy=False)
 
-    return True, stmt.sql(dialect="sqlite"), "Validated and scope-locked."
+    return True, stmt.sql(dialect=dialect), "Validated and scope-locked."

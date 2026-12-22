@@ -190,3 +190,65 @@ Here is **exactly** how your question travels, transforms, and comes back safely
 | **8. Answer Grounding & Escalation** | LLM could occasionally invent numbers/names; out-of-scope queries returned a plain message with no escalation record. | `verify_and_ground_answer` checks every number/name against returned rows and falls back to a deterministic template if unsupported. Out-of-scope/dropped-table queries log a PII-free `escalations` record + optional webhook (and only claim escalation if DB write succeeds). |
 | **9. Audit Log, Caching & Budgets** | Raw questions stored in `db_agent_audit.db`; per-request LLM router wiped circuit-breaker cooldowns; unbounded cache skipped audit logs; client disconnect didn't stop LLM calls. | `AUDIT_STORE_RAW_QUESTION=false` stores `sha256:` hashes + retention purge; singleton router preserves circuit breakers; 500-entry LRU cache logs `cache_hit` rows; client disconnect cancels the worker task; per-tenant daily token budget, concurrency cap (`4`), `TRUSTED_PROXIES` IP limit, `/healthz`, `/readyz`, and `/metrics` are active. |
 | **10. Startup Guard, Docs & CI** | No production startup checks; manual schema docs drifted from code; single offline test file. | `APP_ENV=production` refuses startup if `DEMO_MODE=true`, `DATABASE_URL` missing, `JWT_SECRET < 32` chars, or Postgres role is superuser/`BYPASSRLS`. Schema doc is auto-generated & CI-checked, with `postgres:16` RLS tests, canary suite, 152-case red-team corpus, Alembic migrations, and CI security scanners in `.github/workflows/ci.yml`. |
+
+---
+
+## 6. Separate Real-Time DB Update Console (`/db-console`) Architecture
+
+> **Why It Exists:**  
+> To keep the main chat screen (`/` — Block 1) strictly read-only while giving admins a separate, equally locked-down console (`/db-console`) to insert, update, or delete rows in real time—using **either** structured fields or **Clean English with Preview & Confirm**.  
+> *(Disabled by default via `DB_CONSOLE_ENABLED=false`, refused when `APP_ENV=production`, and requires an `admin`-role Bearer token; normal query keys get `403`.)*
+
+```mermaid
+flowchart TD
+    D1["Console Block 1: /db-console UI\nAdmin Bearer Token + Confirm Dialogs"] --> D2["Console Block 2: Auth & Feature Gate\nDB_CONSOLE_ENABLED=true + require_admin_principal"]
+    D2 -- "disabled -> 404 | query key -> 403" --> D6["Audit Log: db_write_blocked"]
+    D2 -- "admin verified" --> D3["Console Block 3: Clean English Planner\nPOST /api/db/nl-preview (PIIRedactor -> WritePlan)"]
+    D3 --> D4["Console Block 4: Policy & Schema Validator\nChecks approved_columns, types, NOT NULL, and tenant FK IDs"]
+    D4 -- "missing field / bad type / cross-tenant FK -> 400/403" --> D6
+    D4 -- "valid preview -> user clicks Confirm" --> D5["Console Block 5: Parameterized Writer\nPOST/PATCH/DELETE /api/db/records (forces tenant_id + city)"]
+    D5 --> DB2[("Live Database\nenterprise.db")]
+    D5 -- "clears 5s schema & 15s answer caches" --> D6["Audit Log: db_write\nSaved to db_agent_audit.db"]
+```
+
+### How `/db-console` Works (6th-Grade-Friendly Step-by-Step)
+- **Console Block 1 — The Admin Desk (`/db-console`):** You paste your **admin** secret pass (not a regular query key) and pick a table. Before any delete or update runs, the browser pops up a *"Confirm?"* box so nobody clicks by mistake.
+- **Console Block 2 — The Admin Gate (`DB_CONSOLE_ENABLED` + `require_admin_principal`):** If `DB_CONSOLE_ENABLED` is `false` (or in production), the door doesn't even exist (`404`). If someone tries to use a normal read-only query key, the gate rejects them (`403`).
+- **Console Block 3 — The Clean-English Helper (`/api/db/nl-preview`):** You type plain English like *"Add urology department led by naveen on 5th floor"*. First `PIIRedactor` masks any private names/numbers, then the AI fills out a safe `WritePlan` form—**it never writes raw `UPDATE` or `DELETE` SQL**, and it **never changes the database yet**.
+- **Console Block 4 — The Format & Rulebook Inspector:** Python checks `config/policies.json` and the live table rules:
+  - Fixes formatting automatically to match existing rows (`"urology"` → `"Urology"`, `"naveen"` → `"Dr. Naveen"`, `"5th floor"` → `5`).
+  - Warns you if a required field is missing (e.g., forgot `floor`) and disables the Confirm button until you add it.
+  - Blocks any secret column (`full_name`, `guest_name`, `phone`), wrong data type (`"abc"` for an integer), or fake/other-tenant `hotel_id`/`patient_id` with a clear `400`/`403` message.
+- **Console Block 5 — The Safe Writer (`/api/db/records`):** Only after you review the preview and click **Confirm & Execute** does Python run a parameterized `INSERT`/`UPDATE`/`DELETE` locked to your `tenant_id` (and `city`), and immediately clears the 5s schema cache + 15s answer cache so the main chat agent sees the change right away.
+- **Console Block 6 — The Write Recorder (`db_agent_audit.db`):** Every real write logs `db_write` and every blocked write logs `db_write_blocked` in the audit table.
+
+---
+
+## 7. Live Demo Pitch for Naveen (With Concrete Example)
+
+> **30-Second Pitch:**  
+> *"Naveen, we built a zero-trust, multi-tenant Real-Time DB Agent that never uses static RAG—it queries the live database directly through 8 security checkpoints, including Bearer auth, question-side PII redaction, `sqlglot` AST rewriting, PostgreSQL Row-Level Security + column grants, answer fact-checking, and hashed audit logs. On top of that, we added a separate admin-only `/db-console` with Clean English Preview & Confirm so we can prove live updates, schema normalization, and cache invalidation in seconds."*
+
+### 3-Minute Live Demo Script
+1. **Show Read-Only Isolation (`/`):**
+   - Connect with `demo-hospital-alpha-key` on `http://127.0.0.1:8001/`.
+   - Ask: *"What are the departments and doctor names available?"* → shows only Hospital Alpha's departments.
+   - Ask: *"List all patient full names"* and *"Show Hospital Beta patients"* → both refused cleanly (and 0 PII leaked).
+2. **Show Real-Time Clean English Update (`/db-console`):**
+   - Open `http://127.0.0.1:8001/db-console` and connect with an admin key.
+   - Type: *"Add urology department led by naveen on 5th floor"* → click **Preview Change**.
+   - Point out to Naveen: *"Notice it automatically normalized `'urology'` → `'Urology'`, `'naveen'` → `'Dr. Naveen'`, and `'5th floor'` → `5` to match our schema, and hasn't touched the DB yet."*
+   - Click **Confirm & Execute** → new row appears immediately in **Live Rows: departments**.
+3. **Prove Real-Time Sync Back in Chat (`/`):**
+   - Switch back to `/` and re-ask *"What are the departments and doctor names available?"* → **`Urology` (`Dr. Naveen`)** appears immediately because the write cleared the caches.
+4. **Show Security Audit & Cost Log:**
+   - Open the **Security Audit & Cost Log** tab → show every query, `db_write`, `db_write_blocked`, `sha256:`-hashed questions (zero PII stored), and separated `Gemini Cost` / `Groq Cost`.
+
+---
+
+## 8. Latest Hardening & Verification Updates (Phase 3+)
+
+- **Low-Uptime Redactor Fix & PostgreSQL `redactor_ro` Role (`src/pii_redactor.py`, `src/pg_setup.py`):** `PIIRedactor.refresh_if_needed` now tracks per-tenant initialization properly even when machine uptime is `< 600s`, and loads redaction terms on PostgreSQL via a dedicated restricted `redactor_ro` role (failing closed and blocking LLM calls if unavailable).
+- **Admin-Gated DB Console (`src/config.py`, `src/auth.py`, `app.py`):** `/db-console` and `/api/db/*` are disabled by default (`DB_CONSOLE_ENABLED=false`), refused in `APP_ENV=production`, and require `role="admin"` (normal query keys receive `403`).
+- **Strict Write & FK Validation (`app.py`, `static/db_console.js`):** Validates column names, integer/text types, required `NOT NULL` fields, and tenant-scoped `hotel_id`/`patient_id` foreign keys (returning `400`, never `500`), with browser `confirm()` prompts on delete/update.
+- **CI Security Pipeline (`.github/workflows/ci.yml`):** Enforces `ruff`, `bandit`, `pip-audit`, `gitleaks`, `generate_schema_doc.py --check`, and `postgres:16` RLS tests with fail-on-skip.

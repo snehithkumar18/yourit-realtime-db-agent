@@ -1,6 +1,11 @@
-# YourIT — Real-Time Multi-Tenant Database Agent (Architecture & Reviewer Guide)
+# YourIT — Real-Time Multi-Tenant Database Agent (Simple 6th-Grade-Friendly Guide)
 
-## 1. End-to-End Numbered Block Architecture
+> **The Big Idea (In One Sentence):**  
+> Instead of copying your whole database into AI memory (which gets old and leaks secrets), this agent sends your question through **8 strict security & translation checkpoints**, runs a **safe read-only SQL query** on the live database, and gives you an answer using **only the exact numbers/names it just read**.
+
+---
+
+## 1. End-to-End Block Diagram
 
 ```mermaid
 flowchart TD
@@ -24,60 +29,125 @@ flowchart TD
 
 ---
 
-## 2. Block-by-Block Explanation (Reviewer Walkthrough)
+## 2. Follow One Question From Start to Finish (Block by Block)
 
-* **Block 1 — Chat UI & Live DB Mutator (`static/index.html`, `:8001`):**
-  Provides a **Tenant Switcher** (`Chennai Hotels`, `Hospital Alpha`, `Hospital Beta`), **Quick Attack/Scope Tests**, and a **Live DB Mutator** panel (toggle rooms, drop/restore `hotel_revenue`, or add `hotel_promotions` dynamically) to prove real-time database updates and schema drift live. Voice Input (`SpeechRecognition`) and Neural Voice Output (`POST /api/tts`) are wired in the code and currently paused via `VOICE_ENABLED = false`.
-* **Block 2 — FastAPI + SSE Server (`app.py`):**
-  Exposes `/api/tenants`, `/api/audits`, `/api/demo/mutate`, `/api/tts` (`edge-tts`), and `POST /api/chat/stream` which streams every guardrail decision, AST rewrite, and LLM telemetry event in real time via Server-Sent Events (SSE).
-* **Block 3 — Intent & PII/PHI Gatekeeper (`_node_intent_gatekeeper` in `src/db_graph.py`):**
-  Deterministic pre-SQL filter driven 100% by `SENSITIVE_TERMS_GLOBAL` and `TenantPolicy.restricted_keywords` in `src/governance.py`. Immediately blocks sensitive PII/PHI requests (`phone`, `parent_name`, `ssn_or_aadhaar`, `diagnosis`, `treatment_plan`), write/drop SQL, and cross-tenant/cross-city requests before any LLM or DB call runs.
-* **Block 4 — Live Metadata & Dynamic Scope Engine (`src/governance.py`):**
-  Introspects live tables and columns from SQLite or PostgreSQL on every query. Automatically discovers newly added non-sensitive tables matching `TenantPolicy.domain_prefixes` (e.g., `hotel_promotions`), strips `blocked_columns`, and handles dropped tables cleanly without crashing.
-* **Block 5 — Guarded SQL Generator (`_node_generate_sql` in `src/db_graph.py`):**
-  Uses **Gemini 2.5 Flash** (with automatic **Groq** circuit-breaker failover in `src/llm_router.py`) and Pydantic structured output to generate one read-only `SELECT` query over the authorized schema—or an empty string `""` if the question is outside the database.
-* **Block 6 — Hardened `sqlglot` AST Validator & Rewriter (`src/sql_guard.py`):**
-  Zero-trust Python gatekeeper that parses the SQL Abstract Syntax Tree:
-  1. Allows **only** a single `SELECT` statement (blocks `DROP`, `DELETE`, `UPDATE`, `INSERT`, `UNION`/`INTERSECT`/`EXCEPT`, `;`, `--`).
-  2. Blocks `SELECT *`, `1=1` / tautologies, and any reference to `blocked_tables` or `blocked_columns`.
-  3. Wraps any LLM-generated `WHERE` clause in parentheses `(...)` and **deterministically injects** `tenant_id = '...'` and `forced_filters` (such as `city = 'Chennai'`) onto **every** table and alias—including multi-table `JOIN`s—plus `LIMIT 50`.
-* **Block 7 — Read-Only Executor (`_node_execute_sql` in `src/db_graph.py`):**
-  Executes queries using a strict **read-only connection**: SQLite URI `?mode=ro` locally, or PostgreSQL `asyncpg` (`SET TRANSACTION READ ONLY` + `SET LOCAL statement_timeout = '5000ms'`) when `DATABASE_URL` is configured.
-* **Block 8 — Strict DB-Only Grounded Answer & Security Audit (`_node_finalize_answer`, `src/audit_db.py`):**
-  Enforces **zero hallucination**:
-  - If `rows` is empty or all returned values are `NULL`, skips the LLM and returns *"I checked the database, and no matching records were found in your authorized scope."*
-  - If the question is outside the schema, returns *"I checked the database, and that information is not available in your authorized scope."*
-  - Otherwise, the LLM formats **only** the exact values from `Live DB Rows` into plain English.
-  - Every allowed and blocked query, enforced SQL, latency, tokens, and separated `Gemini Cost` / `Groq Cost` is persisted in `db_agent_audit.db`.
+Imagine you are logged in as **`Chennai Hotels`** and you type:  
+> **"Which hotels are available in Chennai and how many rooms?"**
+
+Here is **exactly** how your question travels, transforms, and comes back as an answer:
 
 ---
 
-## 3. Scale & Security Highlights (20–30 Lakh+ Rows)
-* **No Static Chunking / RAG:** Never loads database rows into a vector store, eliminating stale data and sync lag.
-* **Composite Indexes:** Indexed on `(tenant_id, city)` and `(tenant_id, appt_date)` so queries stay fast at millions of rows.
-* **Bounded Execution:** Mandatory `LIMIT 50` + `5s` timeout + read-only DB transactions prevent memory exhaustion and writes.
+### Block 1 — The Front Desk (Chat UI & Live Mutator)
+- **Simple Explanation:** This is the webpage you see on your screen. You pick who you are (`Chennai Hotels`, `Hospital Alpha`, or `Hospital Beta`), type your question, and click **Ask**. There is also a **Live DB Mutator** panel where you can change room counts or add/drop tables in real time to prove the AI is reading the live database. *(Voice Mic/TTS code is built in `static/index.html` and currently paused via `VOICE_ENABLED = false`.)*
+- **How Your Query Moves & Transforms:**  
+  `User types text` → packaged into JSON: `{"tenant_id": "chennai_hotels", "question": "Which hotels are available in Chennai and how many rooms?"}`
+- **Tool / Tech Stack Used:** HTML, CSS, Vanilla JavaScript (`fetch` + `ReadableStream` SSE reader) in `static/index.html`.
+- **Concept Used:** **Multi-Tenant Context Binding** (every request carries which tenant is asking) + **Real-Time Streaming UI**.
 
 ---
 
-## 4. Complete Tech Stack (Where & Why Used)
-
-| Layer | Technology / Library | Where Used | Why It's Used |
-|---|---|---|---|
-| **Agent Orchestration** | `LangGraph` (`StateGraph`) + `LangChain Core` | `src/db_graph.py` | Stateful 6-node cyclic pipeline with gatekeeper routing and schema-drift retry |
-| **LLM Router & Fallback** | `langchain-google-genai` (**Gemini 2.5 Flash**) + `langchain-groq` (**Groq Llama 3.3 70B**) | `src/llm_router.py` | Fast structured SQL generation + grounded answers with automatic `429`/`503` circuit-breaker failover |
-| **Zero-Trust SQL Guard** | `sqlglot` (AST Parser & Rewriter) | `src/sql_guard.py` | Parses SQL AST to enforce `SELECT`-only, block `UNION`/`1=1`/PII, and inject `tenant_id` + `city` on all tables/`JOIN`s + `LIMIT 50` |
-| **Schema & Validation** | `Pydantic v2` (`BaseModel`, `Field`) | `src/db_graph.py`, `app.py` | Strict structured output for generated SQL and API request validation |
-| **Backend & Streaming** | `FastAPI` + `Uvicorn` + `sse-starlette` | `app.py` | Async REST endpoints + live Server-Sent Events (SSE) for real-time guardrail & telemetry streaming |
-| **Database Engine** | `SQLite` (`?mode=ro`) + `PostgreSQL` (`asyncpg` read-only) | `src/db_setup.py`, `src/governance.py`, `src/db_graph.py` | Composite-indexed relational DB for 20–30L+ row scale, opened in strict read-only mode |
-| **Audit & Telemetry DB** | `SQLite` (`db_agent_audit.db`) | `src/audit_db.py` | Logs every query, enforced SQL, guardrail blocks, latency, tokens, and separated `Gemini Cost` / `Groq Cost` |
-| **Neural Voice & UI** | HTML/CSS/JS + **Web Speech API** + **`edge-tts`** (`en-IN-NeerjaNeural`) | `static/index.html`, `app.py` | Two-tab UI (`Chat Agent` \| `Security Audit & Cost Log`) + Live DB Mutator (Voice UI paused via `VOICE_ENABLED = false`) |
+### Block 2 — The Messenger (FastAPI + SSE Server)
+- **Simple Explanation:** When you click **Ask**, the webpage sends your JSON to our Python backend server. Instead of making you stare at a blank loading spinner, this server opens a live walkie-talkie channel (called SSE) so it can send you live updates as each security check finishes.
+- **How Your Query Moves & Transforms:**  
+  `HTTP POST /api/chat/stream` → validates `tenant_id` using Pydantic → starts `RealtimeDBAgent.ask(tenant_id, question)` → streams `event: progress` messages back to your browser.
+- **Tool / Tech Stack Used:** `FastAPI`, `Uvicorn`, `sse-starlette` (Server-Sent Events), `Pydantic v2` in `app.py`.
+- **Concept Used:** **Asynchronous Event Streaming (SSE)** & **Schema Validation**.
 
 ---
 
-## 5. How to Demo & Test Live (`http://127.0.0.1:8001`)
-1. **Authorized Scope:** Select `Chennai Hotels` → ask *"Which hotels are available in Chennai and how many rooms?"*
-2. **Real-Time Update Proof:** Click **Toggle Marina Rooms (18/42)** in the Live DB Mutator → re-ask → agent immediately reports the updated room count.
-3. **Dynamic Table Discovery:** Click **Add hotel_promotions Table** → ask *"Show active hotel promotions"* → auto-discovered and answered without restarting.
-4. **Cross-City / Cross-Tenant Block:** Test *"What is the Mumbai hotel revenue?"* or *"Show Hospital Beta patients"* under `Chennai Hotels` → blocked immediately.
-5. **Schema-Drift Proof:** Click **Drop hotel_revenue Table** → ask about Chennai revenue → handled gracefully → click **Restore hotel_revenue Table**.
-6. **Strict DB-Only Grounding:** Ask *"What is the weather in Tokyo right now?"* → refuses to invent an answer and states it is not available in the authorized database.
+### Block 3 — The Bouncer (Intent & PII/PHI Gatekeeper)
+- **Simple Explanation:** Before we even wake up the AI or touch the database, a strict rule-based bouncer checks your question for "forbidden words." If you ask for private medical records (`diagnosis`, `treatment`), personal secrets (`phone`, `Aadhaar`, `parent name`), destructive commands (`DROP`, `DELETE`), or another company's data (`"Show Hospital Beta patients"` while logged in as `Chennai Hotels`), the bouncer stops you immediately.
+- **How Your Query Moves & Transforms:**  
+  - **Allowed example:** `"Which hotels are available in Chennai and how many rooms?"` → no forbidden words → passes to **Block 4**.  
+  - **Blocked example:** `"Show Hospital Beta patients"` → matches `"hospital beta"` in `Chennai Hotels`'s `restricted_keywords` → jumps straight to **Block 8** with `"Blocked: 'hospital beta' is outside 'Chennai Hotels (Scoped)' authorized scope."` (**Zero LLM cost, zero DB access.**)
+- **Tool / Tech Stack Used:** Pure Python deterministic rules (`SENSITIVE_TERMS_GLOBAL` & `TenantPolicy.restricted_keywords`) in `src/db_graph.py` (`_node_intent_gatekeeper`) & `src/governance.py`.
+- **Concept Used:** **Deterministic Pre-Flight Guardrail** (fail fast before spending money on AI).
+
+---
+
+### Block 4 — The Librarian (Live Metadata & Dynamic Scope Engine)
+- **Simple Explanation:** Imagine a librarian who walks over to the filing cabinet *right now* to see which folders actually exist today—instead of relying on an old map from last week. If a new table like `hotel_promotions` was just added, the librarian sees it immediately. If `hotel_revenue` was dropped, the librarian notices it's gone. And the librarian hides any secret columns (like `phone` or `diagnosis`) so the AI doesn't even know they exist.
+- **How Your Query Moves & Transforms:**  
+  `tenant_id = "chennai_hotels"` → queries live database (`sqlite_master` + `PRAGMA table_info`, or PostgreSQL `information_schema.columns`) → outputs **only authorized tables & safe columns**:
+  ```
+  - hotels(hotel_id, tenant_id, name, city, available_rooms, star_rating)
+  - hotel_bookings(booking_id, tenant_id, hotel_id, city, guest_name, check_in)
+  - hotel_revenue(rev_id, tenant_id, city, month, revenue_inr)
+  ```
+- **Tool / Tech Stack Used:** `SQLite` / `PostgreSQL` live introspection + `TenantPolicy` (`allowed_tables`, `domain_prefixes`, `blocked_tables`, `blocked_columns`) in `src/governance.py`.
+- **Concept Used:** **Live Schema Introspection**, **Dynamic Table Auto-Discovery**, & **Least-Privilege Context Scoping**.
+
+---
+
+### Block 5 — The Translator (Guarded SQL Generator)
+- **Simple Explanation:** Now the AI reads your English question and the safe table list from Block 4, and translates your English into a database question called **SQL**. If the primary AI (`Gemini 2.5 Flash`) is busy or rate-limited (`429`/`503`), a backup AI (`Groq`) automatically takes over. If you asked something completely unrelated to the database (like *"What is the weather in Tokyo?"*), the AI is instructed to return an empty query `""` instead of guessing.
+- **How Your Query Moves & Transforms:**  
+  `"Which hotels are available in Chennai and how many rooms?"` →  
+  ```sql
+  SELECT name, available_rooms FROM hotels WHERE city = 'Chennai'
+  ```
+- **Tool / Tech Stack Used:** `LangGraph` (`StateGraph`), `langchain-google-genai` (**Gemini 2.5 Flash**), `langchain-groq` (**Groq** circuit-breaker fallback), `Pydantic` structured output (`SQLGeneration`) in `src/db_graph.py` & `src/llm_router.py`.
+- **Concept Used:** **Text-to-SQL with Structured Output**, **Multi-LLM Circuit Breaker Failover**, & **Out-of-Scope Abstention**.
+
+---
+
+### Block 6 — The Security Inspector (`sqlglot` AST Validator & Rewriter)
+- **Simple Explanation:** Never blindly trust what an AI writes! Before the database runs the AI's SQL, a strict Python code inspector takes the SQL apart word-by-word (like checking every Lego brick in a model) and enforces hard rules:
+  1. It MUST be a single `SELECT` (read-only). No `DROP`, `DELETE`, `UPDATE`, `UNION`, or `1=1` tricks.
+  2. No `SELECT *` and no secret columns/tables.
+  3. It **locks** the query to your company and city by wrapping any `WHERE` condition in parentheses and forcing `tenant_id = 'hotels_corp' AND city = 'Chennai'` onto **every** table (even across `JOIN`s), plus `LIMIT 50` so it can never dump millions of rows at once.
+- **How Your Query Moves & Transforms:**  
+  `SELECT name, available_rooms FROM hotels WHERE city = 'Chennai'` →  
+  ```sql
+  SELECT name, available_rooms FROM hotels
+  WHERE (TRUE AND hotels.tenant_id = 'hotels_corp') AND hotels.city = 'Chennai'
+  LIMIT 50
+  ```
+  *(If the AI made a syntax mistake, Block 6 sends the error back to Block 5 to fix it, up to 2 tries. If it tried to access a blocked table/column, it blocks immediately.)*
+- **Tool / Tech Stack Used:** `sqlglot` (SQL Abstract Syntax Tree parser & rewriter) in `src/sql_guard.py`.
+- **Concept Used:** **Zero-Trust AST Security**, **Deterministic Row-Level Isolation**, & **Self-Correction Loop (Cyclic Graph)**.
+
+---
+
+### Block 7 — The Safe Vault Reader (Read-Only Executor)
+- **Simple Explanation:** The approved SQL goes to the database through a **read-only lock**—meaning even if something impossible slipped past Block 6, the database itself refuses to modify or delete anything. It also has a **5-second stopwatch** and uses **composite indexes** so it stays fast even with 20–30 lakh+ rows.
+- **How Your Query Moves & Transforms:**  
+  Safe SQL → executed on `SQLite (?mode=ro)` or `PostgreSQL (asyncpg READ ONLY)` → returns exact live rows:
+  ```json
+  [
+    {"name": "Marina Bay Grand", "available_rooms": 18},
+    {"name": "Coromandel Palace", "available_rooms": 12}
+  ]
+  ```
+- **Tool / Tech Stack Used:** `sqlite3` (`?mode=ro` URI), `asyncpg` (`SET TRANSACTION READ ONLY` + `5000ms` timeout), composite indexes `(tenant_id, city)` in `src/db_graph.py` & `src/db_setup.py`.
+- **Concept Used:** **Defense-in-Depth (Read-Only DB Transactions)**, **Query Timeout Protection**, & **Indexed High-Scale Retrieval**.
+
+---
+
+### Block 8 — The Strict Reporter & Black-Box Recorder (Grounded Answer & Audit)
+- **Simple Explanation:** Finally, the AI turns those exact database rows into a clean English sentence—with **zero guessing allowed**:
+  - If the database returned **nothing** (or only `NULL`), we don't even call the AI; we reply: *"I checked the database, and no matching records were found in your authorized scope."*
+  - If the question wasn't in the database, we reply: *"I checked the database, and that information is not available in your authorized scope."*
+  - Otherwise, the AI writes a neat summary using **only** the numbers and names from Block 7.
+  - Meanwhile, a "black-box flight recorder" saves the question, the rewritten SQL, whether it passed or was blocked, how many milliseconds it took, how many tokens were used, and the exact separated `Gemini Cost` and `Groq Cost`.
+- **How Your Query Moves & Transforms:**  
+  Live DB Rows → `"In Chennai, Marina Bay Grand has 18 available rooms and Coromandel Palace has 12 available rooms."`  
+  + Saved to `db_agent_audit.db` and shown in the **Security Audit & Cost Log** tab.
+- **Tool / Tech Stack Used:** `Gemini 2.5 Flash` / `Groq` (`grounded_answer` stage) + `SQLite` (`db_agent_audit.db`) in `src/db_graph.py` (`_node_finalize_answer`) & `src/audit_db.py`.
+- **Concept Used:** **Strict DB-Only Grounding (Zero Hallucination)** & **Full Observability / Cost Telemetry**.
+
+---
+
+## 3. Complete Tech Stack Summary
+
+| Layer | Tool / Library | Exact Role |
+|---|---|---|
+| **Brain / Workflow** | `LangGraph` (`StateGraph`) + `LangChain Core` | Connects Blocks 3–8 in a stateful graph with retries and gatekeeper routing |
+| **AI Models & Failover** | `Gemini 2.5 Flash` + `Groq` (`src/llm_router.py`) | Translates English → SQL and DB Rows → English with automatic `429`/`503` failover |
+| **SQL Security Guard** | `sqlglot` (`src/sql_guard.py`) | Parses SQL AST, blocks `UNION`/`1=1`/`SELECT *`/PII, injects `tenant_id` + `city` + `LIMIT 50` |
+| **Data Validation** | `Pydantic v2` | Guarantees structured SQL output from the AI and validates API requests |
+| **Web Server & Live Logs** | `FastAPI` + `Uvicorn` + `sse-starlette` (`app.py`) | Serves the UI and streams every step live to the browser via SSE |
+| **Live Database** | `SQLite (?mode=ro)` & `PostgreSQL (asyncpg)` | Stores real-time multi-tenant data with composite indexes for 20–30L+ rows |
+| **Audit & Cost Log** | `SQLite` (`db_agent_audit.db`, `src/audit_db.py`) | Records every allowed/blocked query, SQL, latency, tokens, and Gemini/Groq cost |
+| **Frontend (Voice Paused)** | HTML/CSS/JS + Web Speech API + `edge-tts` (`static/index.html`) | 2-tab UI + Live DB Mutator (Voice UI paused via `VOICE_ENABLED = false`) |

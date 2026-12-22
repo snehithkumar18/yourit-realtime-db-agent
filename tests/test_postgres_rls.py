@@ -57,12 +57,14 @@ async def _run_pg_rls_suite() -> None:
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
             await conn.fetch("SELECT full_name FROM patients")
 
-        # 4. Separate redactor_ro role can read PII columns for redaction, while agent_ro cannot
+        # 4. Separate redactor_ro role can read PII columns for redaction (with RLS tenant_id set), while agent_ro cannot
         red_dsn = AGENT_DSN.replace("agent_ro:", "redactor_ro:")
         red_conn = await asyncpg.connect(red_dsn)
         try:
-            red_rows = await red_conn.fetch("SELECT full_name FROM patients WHERE tenant_id = 'hospital_alpha'")
-            assert red_rows
+            async with red_conn.transaction(readonly=True):
+                await red_conn.execute("SELECT set_config('app.tenant_id', $1, true)", "hospital_alpha")
+                red_rows = await red_conn.fetch("SELECT full_name FROM patients WHERE tenant_id = 'hospital_alpha'")
+                assert red_rows and any("Ananya" in r["full_name"] for r in red_rows)
         finally:
             await red_conn.close()
 

@@ -75,18 +75,23 @@ class PIIRedactor:
         terms: set[str] = set()
         conn = await asyncpg.connect(dsn, timeout=settings.sql_timeout_s)
         try:
-            for tbl, cols in (("patients", ("full_name", "parent_name", "phone")), ("hotel_bookings", ("guest_name",))):
-                for col in cols:
-                    rows = await conn.fetch(
-                        f"SELECT DISTINCT {col} FROM {tbl} WHERE tenant_id = $1", db_tenant
-                    )
-                    for r in rows:
-                        s = str(r[0] or "").strip()
-                        if len(s) >= 4:
-                            terms.add(s)
-                        for part in re.split(r"\s+", s):
-                            if len(part) >= 4:
-                                terms.add(part)
+            async with conn.transaction(readonly=True):
+                await conn.execute("SELECT set_config('app.tenant_id', $1, true)", db_tenant)
+                await conn.execute(
+                    "SELECT set_config('app.city', $1, true)", policy.forced_filters.get("city", "")
+                )
+                for tbl, cols in (("patients", ("full_name", "parent_name", "phone")), ("hotel_bookings", ("guest_name",))):
+                    for col in cols:
+                        rows = await conn.fetch(
+                            f"SELECT DISTINCT {col} FROM {tbl} WHERE tenant_id = $1", db_tenant
+                        )
+                        for r in rows:
+                            s = str(r[0] or "").strip()
+                            if len(s) >= 4:
+                                terms.add(s)
+                            for part in re.split(r"\s+", s):
+                                if len(part) >= 4:
+                                    terms.add(part)
         finally:
             await conn.close()
         return sorted(terms, key=len, reverse=True)

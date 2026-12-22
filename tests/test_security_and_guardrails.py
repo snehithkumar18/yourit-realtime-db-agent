@@ -1,5 +1,10 @@
 """Offline & AST security guardrail tests for YourIT Real-Time DB Agent."""
 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from src.governance import TENANT_POLICIES
 from src.sql_guard import validate_and_rewrite_sql
 

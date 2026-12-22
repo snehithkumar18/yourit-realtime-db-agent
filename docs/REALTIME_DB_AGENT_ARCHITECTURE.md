@@ -9,23 +9,23 @@
 
 ```mermaid
 flowchart TD
-    B1["Block 1: Chat UI & Live Mutator (:8001)\nTenant Switcher + Live DB Mutator + Quick Tests"] --> B2["Block 2: FastAPI + SSE Server\n(500-char cap, 20 req/min rate limit, 15s query cache)"]
-    B2 -- "cache hit (0 LLM tokens)" --> B8
-    B2 -- "cache miss" --> B3["Block 3: Intent & PII/PHI Gatekeeper\nPolicy-driven block for sensitive terms (phone, Aadhaar,\ndiagnosis, treatment), write SQL & cross-tenant requests"]
+    B1["Block 1: Chat UI and Live Mutator - port 8001"] --> B2["Block 2: FastAPI and SSE Server - 500-char cap, 20 req/min, 15s cache"]
+    B2 -- "cache hit" --> B8["Block 8: Strict DB-Only Grounded Answer and Audit Log"]
+    B2 -- "cache miss" --> B3["Block 3: Intent and PII/PHI Gatekeeper"]
 
     B3 -- "blocked" --> B8
-    B3 -- "allowed" --> B4["Block 4: Live Metadata & Dynamic Scope Engine\n5s TTL cache (cleared on mutate) + auto-discovers domain_prefixes"]
+    B3 -- "allowed" --> B4["Block 4: Live Metadata and 5s Schema Cache"]
 
     B4 -- "no authorized tables" --> B8
-    B4 -- "schema ready" --> B5["Block 5: Guarded SQL Generator (Singleton Router)\nGemini 2.5 Flash -> Groq persistent circuit-breaker fallback"]
+    B4 -- "schema ready" --> B5["Block 5: Guarded SQL Generator - Gemini 2.5 Flash or Groq fallback"]
 
-    B5 --> B6["Block 6: Hardened sqlglot AST Validator & Rewriter\nSELECT-only | No SELECT * | No UNION/1=1 | No blocked cols\nWraps WHERE in () + injects tenant_id & forced_filters on ALL JOINs + LIMIT 50"]
-    B6 -- "syntax/retry (max 2)" --> B5
+    B5 --> B6["Block 6: sqlglot AST Validator and Rewriter - SELECT-only, tenant_id, city, LIMIT 50"]
+    B6 -- "syntax retry max 2" --> B5
     B6 -- "access denied" --> B8
-    B6 -- "validated" --> B7["Block 7: Read-Only Executor (5s timeout)\nSQLite ?mode=ro (WAL) OR PostgreSQL asyncpg pool (READ ONLY)"]
+    B6 -- "validated" --> B7["Block 7: Read-Only Executor - SQLite WAL mode=ro or Postgres pool, 5s timeout"]
 
-    B7 -- "schema drift error (1 retry)" --> B5
-    B7 -- "rows returned" --> B8["Block 8: Strict DB-Only Grounded Answer & Audit\nCompact JSON + zero-hallucination (empty/NULL skips LLM)\nLogs SQL, latency, tokens & separated Gemini/Groq cost"]
+    B7 -- "schema drift retry" --> B5
+    B7 -- "rows returned" --> B8
 ```
 
 ---

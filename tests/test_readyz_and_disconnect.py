@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app as app_module
-from tests.conftest import TEST_API_KEY_HOTEL
 
 
 def test_readyz_returns_503_when_db_down(monkeypatch) -> None:

@@ -6,7 +6,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict
+
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -17,7 +17,7 @@ else:
     load_dotenv(BASE_DIR.parent / "sales-outreach-automation-langgraph" / ".env")
 
 
-def _load_api_keys_json() -> Dict[str, str]:
+def _load_api_keys_json() -> dict[str, str]:
     raw = os.getenv("API_KEYS_JSON", "").strip()
     if not raw:
         return {}
@@ -57,7 +57,7 @@ class Settings:
     audit_store_raw_question: bool = os.getenv("AUDIT_STORE_RAW_QUESTION", "false").strip().lower() == "true"
     audit_retention_days: int = int(os.getenv("AUDIT_RETENTION_DAYS", "30"))
     escalation_webhook_url: str = os.getenv("ESCALATION_WEBHOOK_URL", "").strip()
-    api_keys_json: Dict[str, str] = field(default_factory=_load_api_keys_json)
+    api_keys_json: dict[str, str] = field(default_factory=_load_api_keys_json)
     api_key_store_path: str = os.getenv(
         "API_KEY_STORE_PATH", str(BASE_DIR / "database" / "api_keys.json")
     ).strip()

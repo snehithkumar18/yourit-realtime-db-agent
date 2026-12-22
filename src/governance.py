@@ -8,13 +8,12 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
 
 from pydantic import BaseModel, Field, ValidationError
 
 from src.config import BASE_DIR, settings
 
-_SCHEMA_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, List[str]]]] = {}
+_SCHEMA_CACHE: dict[tuple[str, str], tuple[float, dict[str, list[str]]]] = {}
 _SCHEMA_TTL_SECONDS = 5.0
 
 
@@ -26,19 +25,19 @@ def invalidate_schema_cache() -> None:
 class _TenantPolicyModel(BaseModel):
     display_name: str = Field(..., min_length=1)
     description: str = Field(..., min_length=1)
-    allowed_tables: List[str] = Field(..., min_length=1)
-    domain_prefixes: List[str] = Field(default_factory=list)
-    blocked_tables: List[str] = Field(default_factory=list)
-    blocked_columns: List[str] = Field(default_factory=list)
-    approved_columns: Dict[str, List[str]] = Field(default_factory=dict)
-    restricted_keywords: List[str] = Field(default_factory=list)
-    forced_filters: Dict[str, str] = Field(..., min_length=1)
+    allowed_tables: list[str] = Field(..., min_length=1)
+    domain_prefixes: list[str] = Field(default_factory=list)
+    blocked_tables: list[str] = Field(default_factory=list)
+    blocked_columns: list[str] = Field(default_factory=list)
+    approved_columns: dict[str, list[str]] = Field(default_factory=dict)
+    restricted_keywords: list[str] = Field(default_factory=list)
+    forced_filters: dict[str, str] = Field(..., min_length=1)
 
 
 class _PolicyConfigModel(BaseModel):
-    global_blocked_columns: List[str] = Field(default_factory=list)
-    sensitive_terms_global: List[str] = Field(default_factory=list)
-    tenants: Dict[str, _TenantPolicyModel] = Field(..., min_length=1)
+    global_blocked_columns: list[str] = Field(default_factory=list)
+    sensitive_terms_global: list[str] = Field(default_factory=list)
+    tenants: dict[str, _TenantPolicyModel] = Field(..., min_length=1)
 
 
 @dataclass(frozen=True)
@@ -46,18 +45,18 @@ class TenantPolicy:
     tenant_id: str
     display_name: str
     description: str
-    allowed_tables: Set[str]
-    domain_prefixes: Tuple[str, ...]
-    blocked_tables: Set[str]
-    blocked_columns: Set[str]
-    restricted_keywords: Tuple[str, ...]
-    forced_filters: Dict[str, str] = field(default_factory=dict)
-    approved_columns: Dict[str, Set[str]] = field(default_factory=dict)
+    allowed_tables: set[str]
+    domain_prefixes: tuple[str, ...]
+    blocked_tables: set[str]
+    blocked_columns: set[str]
+    restricted_keywords: tuple[str, ...]
+    forced_filters: dict[str, str] = field(default_factory=dict)
+    approved_columns: dict[str, set[str]] = field(default_factory=dict)
 
 
 def load_policy_config(
     config_path: str | Path | None = None,
-) -> Tuple[Set[str], Tuple[str, ...], Dict[str, TenantPolicy]]:
+) -> tuple[set[str], tuple[str, ...], dict[str, TenantPolicy]]:
     """Load and strictly validate tenant policies from JSON config file."""
     path = Path(config_path or os.getenv("POLICY_CONFIG_PATH") or (BASE_DIR / "config" / "policies.json"))
     if not path.exists():
@@ -70,7 +69,7 @@ def load_policy_config(
 
     global_blocked = {c.strip().lower() for c in parsed.global_blocked_columns if c.strip()}
     sensitive_terms = tuple(t.strip().lower() for t in parsed.sensitive_terms_global if t.strip())
-    policies: Dict[str, TenantPolicy] = {}
+    policies: dict[str, TenantPolicy] = {}
     for tid, tm in parsed.tenants.items():
         if not tm.forced_filters:
             raise RuntimeError(f"TenantPolicy '{tid}' has empty forced_filters.")
@@ -106,7 +105,7 @@ def validate_policies() -> None:
 validate_policies()
 
 
-def get_effective_blocked_columns(policy: TenantPolicy) -> Set[str]:
+def get_effective_blocked_columns(policy: TenantPolicy) -> set[str]:
     """Return the union of global blocked columns and tenant-specific blocked columns."""
     return GLOBAL_BLOCKED_COLUMNS | {c.lower() for c in policy.blocked_columns}
 
@@ -117,7 +116,7 @@ def get_policy(tenant_id: str) -> TenantPolicy:
     return TENANT_POLICIES[tenant_id]
 
 
-def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> Dict[str, List[str]]:
+def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> dict[str, list[str]]:
     """Introspect live SQLite tables/columns using approved_columns allowlist + blocked-column filter."""
     policy = get_policy(tenant_id)
     path = Path(db_path or settings.db_path)
@@ -140,7 +139,7 @@ def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> Dict[s
         }
         effective_blocked = get_effective_blocked_columns(policy)
         required_scope_cols = {k.lower() for k in policy.forced_filters}
-        scoped: Dict[str, List[str]] = {}
+        scoped: dict[str, list[str]] = {}
         for tbl in sorted(tables):
             tlow = tbl.lower()
             if tlow in policy.blocked_tables:

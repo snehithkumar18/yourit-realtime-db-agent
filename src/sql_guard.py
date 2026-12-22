@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Set, Tuple
 import sqlglot
 from sqlglot import exp
 
 from src.config import settings
 from src.governance import TenantPolicy, get_effective_blocked_columns
 
-_ALLOWED_FUNCTIONS: Set[str] = {
+_ALLOWED_FUNCTIONS: set[str] = {
     "count",
     "sum",
     "avg",
@@ -40,9 +39,9 @@ def _is_tautology(node: exp.EQ) -> bool:
 def validate_and_rewrite_sql(
     raw_sql: str,
     policy: TenantPolicy,
-    live_schema: Dict[str, List[str]],
+    live_schema: dict[str, list[str]],
     dialect: str = "sqlite",
-) -> Tuple[bool, str, str]:
+) -> tuple[bool, str, str]:
     """
     Validate SQL via AST and deterministically inject tenant/scope filters + LIMIT.
     Blocks UNION, tautologies, SELECT *, unapproved functions, blocked tables/cols,
@@ -83,7 +82,7 @@ def validate_and_rewrite_sql(
 
     # 1. Check all referenced tables (including subqueries & JOINs) & verify scope columns
     required_scope_cols = {k.lower() for k in policy.forced_filters}
-    referenced_tables: Set[str] = set()
+    referenced_tables: set[str] = set()
     for tbl in stmt.find_all(exp.Table):
         tname = (tbl.name or "").strip().lower()
         if not tname:
@@ -108,7 +107,7 @@ def validate_and_rewrite_sql(
 
     # 3. Check all referenced columns against effective blocked columns & approved_columns allowlist
     effective_blocked = get_effective_blocked_columns(policy)
-    allowed_cols_union: Set[str] = set()
+    allowed_cols_union: set[str] = set()
     for tname in referenced_tables:
         approved = policy.approved_columns.get(tname)
         if approved is not None:

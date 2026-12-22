@@ -10,15 +10,20 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from typing import Any, Deque, Dict, Literal, Set
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
-from src.auth import Principal, require_admin_principal, require_principal, validate_auth_config
+from src.auth import (
+    Principal,
+    require_admin_principal,
+    require_principal,
+    validate_auth_config,
+)
 from src.config import BASE_DIR, settings, validate_runtime_config
 from src.db_graph import RealtimeDBAgent, invalidate_query_cache
 from src.db_setup import init_enterprise_db
@@ -36,13 +41,13 @@ if settings.active_backend == "sqlite":
 validate_auth_config()
 
 _agent: RealtimeDBAgent | None = None
-_background_tasks: Set[asyncio.Task[Any]] = set()
+_background_tasks: set[asyncio.Task[Any]] = set()
 _RATE_WINDOW_SEC = 60.0
 _RATE_MAX_REQ = 20
-_principal_hits: Dict[str, Deque[float]] = defaultdict(deque)
-_ip_hits: Dict[str, Deque[float]] = defaultdict(deque)
+_principal_hits: dict[str, deque[float]] = defaultdict(deque)
+_ip_hits: dict[str, deque[float]] = defaultdict(deque)
 _IP_RATE_MAX_REQ = 60
-_inflight_by_tenant: Dict[str, int] = defaultdict(int)
+_inflight_by_tenant: dict[str, int] = defaultdict(int)
 
 
 def _get_client_ip(request: Request) -> str:
@@ -65,7 +70,7 @@ def _check_ip_rate_limit(client_ip: str) -> None:
     q.append(now)
 _MAX_INFLIGHT_PER_TENANT = 4
 _DAILY_TOKEN_BUDGET = 200_000
-_METRICS: Dict[str, int] = defaultdict(int)
+_METRICS: dict[str, int] = defaultdict(int)
 
 
 @asynccontextmanager
@@ -161,7 +166,7 @@ class TTSRequest(BaseModel):
 class DBWriteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     table: str = Field(..., min_length=1, max_length=64)
-    data: Dict[str, Any] = Field(default_factory=dict)
+    data: dict[str, Any] = Field(default_factory=dict)
     row_id: int | None = None
 
 
@@ -176,7 +181,7 @@ class WritePlan(BaseModel):
     row_id: int | None = None
     match_column: str = ""
     match_value: str = ""
-    data: Dict[str, Any] = Field(default_factory=dict)
+    data: dict[str, Any] = Field(default_factory=dict)
     reason: str = ""
 
 
@@ -217,7 +222,7 @@ async def list_audits(principal: Principal = Depends(require_principal)) -> JSON
 
 
 def _validate_write_table_and_cols(
-    tenant_id: str, table: str, cols: list[str], live_schema: Dict[str, list[str]]
+    tenant_id: str, table: str, cols: list[str], live_schema: dict[str, list[str]]
 ) -> tuple[str, list[str]]:
     """Enforce exact same tenant, approved-column, and blocked-column policies on DB writes."""
     policy = get_policy(tenant_id)
@@ -257,9 +262,9 @@ def _validate_and_coerce_write(
     conn: sqlite3.Connection,
     tenant_id: str,
     table: str,
-    data: Dict[str, Any],
+    data: dict[str, Any],
     is_insert: bool,
-) -> tuple[str, list[str], Dict[str, Any]]:
+) -> tuple[str, list[str], dict[str, Any]]:
     """Validate column names, types, NOT NULL required fields, and tenant-scoped FK references."""
     policy = get_policy(tenant_id)
     live_schema_sync = {
@@ -278,7 +283,7 @@ def _validate_and_coerce_write(
         if r[3] == 1 and r[5] == 0 and r[1].lower() not in forced_l
     ]
 
-    coerced: Dict[str, Any] = {}
+    coerced: dict[str, Any] = {}
     for k, v in data.items():
         kl = k.strip().lower()
         if kl in forced_l:
@@ -497,8 +502,8 @@ async def db_nl_preview(
     redacted_inst, _ = await agent.redactor.aredact(principal.tenant_id, req.instruction)
     policy = get_policy(principal.tenant_id)
     # Fetch column types, NOT NULL constraints, and 2 sample rows (approved cols only) for format/style matching
-    col_types: Dict[str, str] = {}
-    required_cols: Dict[str, list[str]] = {}
+    col_types: dict[str, str] = {}
+    required_cols: dict[str, list[str]] = {}
     sample_snippets: list[str] = []
     conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True, timeout=5.0)
     conn.row_factory = sqlite3.Row
@@ -547,7 +552,6 @@ async def db_nl_preview(
         )
         raise HTTPException(status_code=403, detail=plan.reason or "Write request is outside your authorized scope.")
 
-    cols_to_check = list(plan.data.keys()) + ([plan.match_column] if plan.match_column else [])
     try:
         real_tbl, clean_data_cols = _validate_write_table_and_cols(
             principal.tenant_id, plan.table, list(plan.data.keys()), live_schema
@@ -562,7 +566,7 @@ async def db_nl_preview(
 
     import re as _re
 
-    clean_data: Dict[str, Any] = {}
+    clean_data: dict[str, Any] = {}
     for c in clean_data_cols:
         val = plan.data[c]
         ctype = col_types.get(f"{real_tbl}.{c}", "TEXT")
@@ -596,7 +600,7 @@ async def db_nl_preview(
 
     policy = get_policy(principal.tenant_id)
     pk = _pk_column(real_tbl, live_schema[real_tbl])
-    before_row: Dict[str, Any] | None = None
+    before_row: dict[str, Any] | None = None
     target_row_id = plan.row_id
 
     if plan.action in ("update", "delete"):
@@ -742,9 +746,9 @@ async def chat_stream(
         _METRICS["concurrency_rejections"] += 1
         raise HTTPException(status_code=429, detail="Too many concurrent queries for tenant.")
 
-    queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
-    async def on_progress(ev: Dict[str, Any]) -> None:
+    async def on_progress(ev: dict[str, Any]) -> None:
         await queue.put({"event": "progress", "data": json.dumps(ev)})
 
     async def worker() -> None:

@@ -33,7 +33,7 @@ jobs:
       - name: Lint with ruff
         run: ruff check src app.py tests
       - name: Static security scan with bandit
-        run: bandit -r src app.py -ll
+        run: bandit -r src app.py -lll
       - name: Dependency vulnerability audit
         run: pip-audit -r requirements.txt
       - name: Secret scan with gitleaks

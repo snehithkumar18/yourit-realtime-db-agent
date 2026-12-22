@@ -6,7 +6,8 @@ import json
 import logging
 import re
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional, Tuple, Type, TypeVar
+from collections.abc import Awaitable, Callable
+from typing import Any, Optional, TypeVar
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -17,9 +18,9 @@ from src.config import settings
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
-TelemetryHook = Optional[Callable[[Dict[str, Any]], Awaitable[None]]]
+TelemetryHook = Optional[Callable[[dict[str, Any]], Awaitable[None]]]
 
-_PRICING_PER_1M: Dict[str, Tuple[float, float]] = {
+_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini": (0.15, 0.60),
     "groq": (0.20, 0.60),
 }
@@ -31,7 +32,7 @@ def _estimate_cost(provider_name: str, in_tok: int, out_tok: int) -> float:
     return (in_tok * in_rate + out_tok * out_rate) / 1_000_000.0
 
 
-def _extract_tokens(msg: Any, prompt_chars: int, out_chars: int) -> Tuple[int, int]:
+def _extract_tokens(msg: Any, prompt_chars: int, out_chars: int) -> tuple[int, int]:
     usage = getattr(msg, "usage_metadata", None) or {}
     if usage:
         in_t = int(usage.get("input_tokens") or 0)
@@ -78,7 +79,7 @@ class MultiLLMRouter:
                             ),
                         )
                     )
-        self._cooldown_until: Dict[str, float] = {}
+        self._cooldown_until: dict[str, float] = {}
 
     def _providers(self):
         now = time.monotonic()
@@ -126,7 +127,7 @@ class MultiLLMRouter:
         )
 
     async def ainvoke_structured(
-        self, system_prompt: str, user_prompt: str, schema: Type[T], stage: str = "llm"
+        self, system_prompt: str, user_prompt: str, schema: type[T], stage: str = "llm"
     ) -> T:
         last_err: Exception | None = None
         prompt_chars = len(system_prompt) + len(user_prompt)

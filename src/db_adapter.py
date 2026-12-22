@@ -8,7 +8,7 @@ import sqlite3
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from src.config import Settings, settings
 from src.governance import TenantPolicy, get_effective_blocked_columns, get_policy
@@ -32,11 +32,11 @@ class DatabaseAdapter(ABC):
         ...
 
     @abstractmethod
-    async def introspect(self, tenant_id: str) -> Dict[str, List[str]]:
+    async def introspect(self, tenant_id: str) -> dict[str, list[str]]:
         ...
 
     @abstractmethod
-    async def execute(self, sql: str, policy: TenantPolicy) -> List[Dict[str, Any]]:
+    async def execute(self, sql: str, policy: TenantPolicy) -> list[dict[str, Any]]:
         ...
 
     @abstractmethod
@@ -45,12 +45,12 @@ class DatabaseAdapter(ABC):
 
 
 def _filter_tables(
-    raw_tables: Dict[str, List[str]], policy: TenantPolicy
-) -> Dict[str, List[str]]:
+    raw_tables: dict[str, list[str]], policy: TenantPolicy
+) -> dict[str, list[str]]:
     """Fail-closed policy filter shared by SQLite and PostgreSQL introspection."""
     effective_blocked = get_effective_blocked_columns(policy)
     required_scope = {k.lower() for k in policy.forced_filters}
-    scoped: Dict[str, List[str]] = {}
+    scoped: dict[str, list[str]] = {}
     for tbl in sorted(raw_tables):
         tlow = tbl.lower()
         if tlow in policy.blocked_tables:
@@ -96,7 +96,7 @@ class SQLiteAdapter(DatabaseAdapter):
         if not Path(self._db_path).exists():
             raise RuntimeError(f"SQLite database not found: {self._db_path}")
 
-    def _introspect_sync(self, tenant_id: str) -> Dict[str, List[str]]:
+    def _introspect_sync(self, tenant_id: str) -> dict[str, list[str]]:
         policy = get_policy(tenant_id)
         path = Path(self._db_path)
         if not path.exists():
@@ -109,7 +109,7 @@ class SQLiteAdapter(DatabaseAdapter):
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                 ).fetchall()
             ]
-            raw_tables: Dict[str, List[str]] = {}
+            raw_tables: dict[str, list[str]] = {}
             for tbl in tables:
                 cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()]
                 if cols:
@@ -118,10 +118,10 @@ class SQLiteAdapter(DatabaseAdapter):
         finally:
             conn.close()
 
-    async def introspect(self, tenant_id: str) -> Dict[str, List[str]]:
+    async def introspect(self, tenant_id: str) -> dict[str, list[str]]:
         return await asyncio.to_thread(self._introspect_sync, tenant_id)
 
-    def _execute_sync(self, sql: str) -> List[Dict[str, Any]]:
+    def _execute_sync(self, sql: str) -> list[dict[str, Any]]:
         conn = sqlite3.connect(f"file:{self._db_path}?mode=ro", uri=True, timeout=self._timeout_s)
         conn.row_factory = sqlite3.Row
         deadline = time.monotonic() + self._timeout_s
@@ -138,7 +138,7 @@ class SQLiteAdapter(DatabaseAdapter):
             conn.set_progress_handler(None, 0)
             conn.close()
 
-    async def execute(self, sql: str, policy: TenantPolicy) -> List[Dict[str, Any]]:
+    async def execute(self, sql: str, policy: TenantPolicy) -> list[dict[str, Any]]:
         _ = policy
         return await asyncio.to_thread(self._execute_sync, sql)
 
@@ -194,7 +194,7 @@ class PostgresAdapter(DatabaseAdapter):
                     "Security Violation: Agent PostgreSQL role must NOT have superuser or BYPASSRLS."
                 )
 
-    async def introspect(self, tenant_id: str) -> Dict[str, List[str]]:
+    async def introspect(self, tenant_id: str) -> dict[str, list[str]]:
         policy = get_policy(tenant_id)
         await self._ensure_pools()
         pool = self._introspect_pool or self._pool
@@ -209,12 +209,12 @@ class PostgresAdapter(DatabaseAdapter):
                 ORDER BY c.table_name, c.ordinal_position
                 """
             )
-        raw_tables: Dict[str, List[str]] = {}
+        raw_tables: dict[str, list[str]] = {}
         for r in rows:
             raw_tables.setdefault(r["table_name"], []).append(r["column_name"])
         return _filter_tables(raw_tables, policy)
 
-    async def execute(self, sql: str, policy: TenantPolicy) -> List[Dict[str, Any]]:
+    async def execute(self, sql: str, policy: TenantPolicy) -> list[dict[str, Any]]:
         await self._ensure_pools()
         stmt_ms = int(self._cfg.sql_timeout_s * 1000)
         async with self._pool.acquire() as conn:

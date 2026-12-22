@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import jwt
 from fastapi import Header, HTTPException
@@ -19,7 +19,7 @@ from fastapi import Header, HTTPException
 from src.config import settings
 from src.governance import TENANT_POLICIES
 
-_KEY_STORE_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
+_KEY_STORE_CACHE: tuple[float, list[dict[str, Any]]] = (0.0, [])
 _KEY_STORE_TTL_S = 15.0
 
 
@@ -35,13 +35,13 @@ def invalidate_key_store_cache() -> None:
     _KEY_STORE_CACHE = (0.0, [])
 
 
-def _load_key_store() -> List[Dict[str, Any]]:
+def _load_key_store() -> list[dict[str, Any]]:
     global _KEY_STORE_CACHE
     now = time.monotonic()
     if (now - _KEY_STORE_CACHE[0]) < _KEY_STORE_TTL_S:
         return _KEY_STORE_CACHE[1]
     path = Path(settings.api_key_store_path)
-    records: List[Dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
     if path.exists():
         raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, list):
@@ -50,7 +50,7 @@ def _load_key_store() -> List[Dict[str, Any]]:
     return records
 
 
-def _save_key_store(records: List[Dict[str, Any]]) -> None:
+def _save_key_store(records: list[dict[str, Any]]) -> None:
     path = Path(settings.api_key_store_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(records, indent=2), encoding="utf-8")
@@ -153,8 +153,8 @@ def verify_bearer_token(token: str) -> Principal:
                 raise _unauthorized("Invalid tenant for API key.")
             return Principal(subject=f"key:{rec.get('key_id', stored_hash[:12])}", tenant_id=tid, role=role)
 
-    matched_hash: Optional[str] = None
-    matched_tenant: Optional[str] = None
+    matched_hash: str | None = None
+    matched_tenant: str | None = None
     matched_role: str = "query"
     for stored_hash, raw_val in settings.api_keys_json.items():
         if hmac.compare_digest(candidate_hash, stored_hash):
@@ -171,7 +171,7 @@ def verify_bearer_token(token: str) -> Principal:
     return Principal(subject=f"apikey:{matched_hash[:12]}", tenant_id=matched_tenant, role=matched_role)
 
 
-def require_principal(authorization: Optional[str] = Header(default=None)) -> Principal:
+def require_principal(authorization: str | None = Header(default=None)) -> Principal:
     """FastAPI dependency extracting and verifying the authenticated Principal."""
     if not authorization:
         raise _unauthorized("Missing Authorization header.")
@@ -181,7 +181,7 @@ def require_principal(authorization: Optional[str] = Header(default=None)) -> Pr
     return verify_bearer_token(parts[1].strip())
 
 
-def require_admin_principal(authorization: Optional[str] = Header(default=None)) -> Principal:
+def require_admin_principal(authorization: str | None = Header(default=None)) -> Principal:
     """FastAPI dependency requiring an authenticated Principal with admin role."""
     principal = require_principal(authorization)
     if principal.role != "admin":

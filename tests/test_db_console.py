@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app as app_module
 from tests.conftest import (
-    TEST_API_KEY_ALPHA,
     TEST_API_KEY_ALPHA_ADMIN,
     TEST_API_KEY_HOTEL,
     TEST_API_KEY_HOTEL_ADMIN,

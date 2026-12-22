@@ -18,7 +18,11 @@ import src.config as config_module
 import src.pii_redactor as redactor_module
 from src.config import Settings, validate_runtime_config
 from src.pii_redactor import PIIRedactor
-from tests.conftest import TEST_API_KEY_ALPHA_ADMIN, TEST_API_KEY_HOTEL, TEST_API_KEY_HOTEL_ADMIN
+from tests.conftest import (
+    TEST_API_KEY_ALPHA_ADMIN,
+    TEST_API_KEY_HOTEL,
+    TEST_API_KEY_HOTEL_ADMIN,
+)
 
 
 def test_pii_redactor_loads_on_first_call_even_with_low_uptime(monkeypatch) -> None:

@@ -6,7 +6,7 @@ import hashlib
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from src.config import settings
 
@@ -222,7 +222,7 @@ class DBAuditLog:
         except Exception:
             return False
 
-    def list_escalations(self, tenant_id: str | None = None, limit: int = 30) -> List[Dict[str, Any]]:
+    def list_escalations(self, tenant_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
         with self._connect() as conn:
             if tenant_id:
                 cur = conn.execute(
@@ -235,7 +235,7 @@ class DBAuditLog:
                 )
             return [dict(r) for r in cur.fetchall()]
 
-    def list_audits(self, limit: int = 30, tenant_id: str | None = None) -> List[Dict[str, Any]]:
+    def list_audits(self, limit: int = 30, tenant_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:
             if tenant_id:
                 cur = conn.execute(

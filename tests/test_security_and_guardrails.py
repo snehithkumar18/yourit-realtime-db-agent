@@ -7,7 +7,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.governance import TENANT_POLICIES, get_live_scoped_schema, invalidate_schema_cache
+from src.governance import (
+    TENANT_POLICIES,
+    get_live_scoped_schema,
+    invalidate_schema_cache,
+)
 from src.sql_guard import validate_and_rewrite_sql
 
 

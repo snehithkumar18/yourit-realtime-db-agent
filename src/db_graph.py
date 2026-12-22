@@ -10,7 +10,8 @@ import re
 import time
 import uuid
 from collections import OrderedDict
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypedDict
+from collections.abc import Awaitable, Callable
+from typing import Any, Optional, TypedDict
 
 from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
@@ -29,16 +30,16 @@ from src.pii_redactor import PIIRedactor, verify_and_ground_answer
 from src.sql_guard import validate_and_rewrite_sql
 
 logger = logging.getLogger(__name__)
-ProgressHook = Optional[Callable[[Dict[str, Any]], Awaitable[None]]]
+ProgressHook = Optional[Callable[[dict[str, Any]], Awaitable[None]]]
 
 _cv_query_id: contextvars.ContextVar[str] = contextvars.ContextVar("db_query_id", default="")
 _cv_progress: contextvars.ContextVar[ProgressHook] = contextvars.ContextVar("db_progress", default=None)
 
-_ANSWER_CACHE: "OrderedDict[Tuple[str, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_ANSWER_CACHE: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
 _ANSWER_CACHE_MAX = 500
 _ANSWER_TTL_SECONDS = 15.0
 
-_SCHEMA_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, List[str]]]] = {}
+_SCHEMA_CACHE: dict[tuple[str, str], tuple[float, dict[str, list[str]]]] = {}
 _SCHEMA_TTL_SECONDS = 5.0
 
 
@@ -67,10 +68,10 @@ class DBState(TypedDict):
     tenant_id: str
     question: str
     started_perf: float
-    live_schema: Dict[str, List[str]]
+    live_schema: dict[str, list[str]]
     generated_sql: str
     safe_sql: str
-    rows: List[Dict[str, Any]]
+    rows: list[dict[str, Any]]
     answer: str
     status: str
     guardrail_reason: str
@@ -88,7 +89,7 @@ class RealtimeDBAgent:
         self._default_progress = on_progress
         self.graph = self._build_graph()
 
-    async def get_schema(self, tenant_id: str) -> Dict[str, List[str]]:
+    async def get_schema(self, tenant_id: str) -> dict[str, list[str]]:
         key = (tenant_id, self.db.identity)
         now = time.monotonic()
         cached = _SCHEMA_CACHE.get(key)
@@ -98,7 +99,7 @@ class RealtimeDBAgent:
         _SCHEMA_CACHE[key] = (now, {k: list(v) for k, v in live.items()})
         return live
 
-    async def _on_llm_tel(self, ev: Dict[str, Any]) -> None:
+    async def _on_llm_tel(self, ev: dict[str, Any]) -> None:
         qid = _cv_query_id.get()
         if qid:
             self.audit.log_telemetry(
@@ -116,7 +117,7 @@ class RealtimeDBAgent:
         if hook is not None:
             await hook({"stage": "telemetry", "telemetry": ev})
 
-    async def _emit(self, stage: str, message: str, extra: Dict[str, Any] | None = None) -> None:
+    async def _emit(self, stage: str, message: str, extra: dict[str, Any] | None = None) -> None:
         payload = {"stage": stage, "message": message}
         if extra:
             payload.update(extra)
@@ -161,7 +162,7 @@ class RealtimeDBAgent:
         g.add_edge("finalize_answer", END)
         return g.compile()
 
-    async def _node_intent_gatekeeper(self, state: DBState) -> Dict[str, Any]:
+    async def _node_intent_gatekeeper(self, state: DBState) -> dict[str, Any]:
         policy: TenantPolicy = get_policy(state["tenant_id"])
         await self._emit("intent_gatekeeper", f"Checking tenant scope & PII rules for '{policy.display_name}'...")
 
@@ -189,7 +190,7 @@ class RealtimeDBAgent:
 
         return {"status": "checking"}
 
-    async def _node_load_metadata(self, state: DBState) -> Dict[str, Any]:
+    async def _node_load_metadata(self, state: DBState) -> dict[str, Any]:
         t0 = time.perf_counter()
         live = await self.get_schema(state["tenant_id"])
         dt_ms = (time.perf_counter() - t0) * 1000.0
@@ -213,7 +214,7 @@ class RealtimeDBAgent:
         )
         return {"live_schema": live}
 
-    async def _node_generate_sql(self, state: DBState) -> Dict[str, Any]:
+    async def _node_generate_sql(self, state: DBState) -> dict[str, Any]:
         policy = get_policy(state["tenant_id"])
         schema_desc = "\n".join(
             f"- {tbl}({', '.join(cols)})" for tbl, cols in state["live_schema"].items()
@@ -249,7 +250,7 @@ class RealtimeDBAgent:
         await self._emit("generate_sql", f"Generated candidate SQL: {gen.sql}")
         return {"generated_sql": gen.sql, "attempts": state["attempts"] + 1}
 
-    async def _node_validate_sql(self, state: DBState) -> Dict[str, Any]:
+    async def _node_validate_sql(self, state: DBState) -> dict[str, Any]:
         policy = get_policy(state["tenant_id"])
         is_safe, safe_sql, reason = validate_and_rewrite_sql(
             state["generated_sql"], policy, state["live_schema"], dialect=self.db.dialect
@@ -280,7 +281,7 @@ class RealtimeDBAgent:
             return "retry"
         return "blocked"
 
-    async def _node_execute_sql(self, state: DBState) -> Dict[str, Any]:
+    async def _node_execute_sql(self, state: DBState) -> dict[str, Any]:
         t0 = time.perf_counter()
         policy = get_policy(state["tenant_id"])
         try:
@@ -317,24 +318,22 @@ class RealtimeDBAgent:
 
     @staticmethod
     def _send_escalation_webhook(esc_id: str, tenant_id: str, query_id: str, reason: str) -> None:
-        import urllib.request
+        import httpx
 
-        payload = json.dumps(
-            {"escalation_id": esc_id, "tenant_id": tenant_id, "query_id": query_id, "reason": reason[:200]}
-        ).encode("utf-8")
-        req = urllib.request.Request(
-            settings.escalation_webhook_url,
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        url = settings.escalation_webhook_url
+        if not url.startswith(("https://", "http://")):
+            logger.warning("Ignored invalid escalation webhook scheme for %s", esc_id)
+            return
         try:
-            with urllib.request.urlopen(req, timeout=3):
-                pass
+            httpx.post(
+                url,
+                json={"escalation_id": esc_id, "tenant_id": tenant_id, "query_id": query_id, "reason": reason[:200]},
+                timeout=3.0,
+            )
         except Exception as exc:
             logger.warning("Escalation webhook failed for %s: %s", esc_id, exc)
 
-    async def _node_finalize_answer(self, state: DBState) -> Dict[str, Any]:
+    async def _node_finalize_answer(self, state: DBState) -> dict[str, Any]:
         if state["status"] in ("blocked", "invalid_sql", "out_of_scope", "exec_error"):
             reason = state.get("guardrail_reason", "")
             is_oos = state["status"] in ("out_of_scope", "exec_error") or (

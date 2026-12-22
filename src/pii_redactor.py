@@ -6,7 +6,7 @@ import asyncio
 import re
 import sqlite3
 import time
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any
 
 from src.config import settings
 from src.governance import get_policy
@@ -14,7 +14,7 @@ from src.governance import get_policy
 _PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\-\s]{7,15}\d)(?!\w)")
 _AADHAAR_RE = re.compile(r"(?:\b\d{4}[\s\-]?\d{4}[\s\-]?\d{4}\b|\bAADHAAR-[A-Z0-9\-]+\b)", re.IGNORECASE)
 
-_STOP_CAP_WORDS: Set[str] = {
+_STOP_CAP_WORDS: set[str] = {
     "the", "in", "on", "at", "for", "and", "or", "there", "here", "this", "that",
     "these", "those", "are", "is", "was", "were", "has", "have", "had", "with",
     "from", "total", "available", "rooms", "hotel", "hotels", "department",
@@ -29,13 +29,13 @@ class PIIRedactor:
 
     def __init__(self, refresh_ttl_s: float = 600.0) -> None:
         self._ttl_s = refresh_ttl_s
-        self._terms_by_tenant: Dict[str, List[re.Pattern[str]]] = {}
-        self._last_refresh: Dict[str, float] = {}
+        self._terms_by_tenant: dict[str, list[re.Pattern[str]]] = {}
+        self._last_refresh: dict[str, float] = {}
 
-    def _load_terms_sqlite(self, tenant_id: str) -> List[str]:
+    def _load_terms_sqlite(self, tenant_id: str) -> list[str]:
         policy = get_policy(tenant_id)
         db_tenant = policy.forced_filters.get("tenant_id", tenant_id)
-        terms: Set[str] = set()
+        terms: set[str] = set()
         conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True, timeout=2.0)
         try:
             queries = (
@@ -64,7 +64,7 @@ class PIIRedactor:
             conn.close()
         return sorted(terms, key=len, reverse=True)
 
-    async def _load_terms_postgres(self, tenant_id: str) -> List[str]:
+    async def _load_terms_postgres(self, tenant_id: str) -> list[str]:
         import asyncpg
 
         dsn = settings.pg_redactor_url
@@ -72,7 +72,7 @@ class PIIRedactor:
             raise RuntimeError("PG_REDACTOR_URL is required to load PII redaction terms on PostgreSQL.")
         policy = get_policy(tenant_id)
         db_tenant = policy.forced_filters.get("tenant_id", tenant_id)
-        terms: Set[str] = set()
+        terms: set[str] = set()
         conn = await asyncpg.connect(dsn, timeout=settings.sql_timeout_s)
         try:
             for tbl, cols in (("patients", ("full_name", "parent_name", "phone")), ("hotel_bookings", ("guest_name",))):
@@ -127,7 +127,7 @@ class PIIRedactor:
         self._terms_by_tenant[tenant_id] = patterns
         self._last_refresh[tenant_id] = now
 
-    def _apply_redaction(self, tenant_id: str, text: str) -> Tuple[str, int]:
+    def _apply_redaction(self, tenant_id: str, text: str) -> tuple[str, int]:
         count = 0
         out = text
         for rx in (_AADHAAR_RE, _PHONE_RE):
@@ -138,20 +138,20 @@ class PIIRedactor:
             count += n
         return out, count
 
-    def redact(self, tenant_id: str, text: str) -> Tuple[str, int]:
+    def redact(self, tenant_id: str, text: str) -> tuple[str, int]:
         """Replace known DB PII terms and phone/Aadhaar patterns with [REDACTED]."""
         self.refresh_if_needed(tenant_id)
         return self._apply_redaction(tenant_id, text)
 
-    async def aredact(self, tenant_id: str, text: str) -> Tuple[str, int]:
+    async def aredact(self, tenant_id: str, text: str) -> tuple[str, int]:
         """Async version for FastAPI/LangGraph event loop."""
         await self.arefresh_if_needed(tenant_id)
         return self._apply_redaction(tenant_id, text)
 
 
 def verify_and_ground_answer(
-    answer: str, rows: List[Dict[str, Any]], question: str
-) -> Tuple[str, bool]:
+    answer: str, rows: list[dict[str, Any]], question: str
+) -> tuple[str, bool]:
     """
     Verify every number and capitalized name-like token in `answer` appears in `rows` or `question`.
     If anything is unsupported, discard the LLM answer and return a deterministic row template.
@@ -178,7 +178,7 @@ def verify_and_ground_answer(
     return answer, False
 
 
-def _deterministic_template(rows: List[Dict[str, Any]]) -> str:
+def _deterministic_template(rows: list[dict[str, Any]]) -> str:
     if not rows:
         return "I checked the database, and no matching records were found in your authorized scope."
     parts = []

@@ -10,11 +10,13 @@
 ```mermaid
 flowchart TD
     B1["Block 1: Chat UI and Live Mutator - port 8001"] --> B2["Block 2: FastAPI and SSE Server - 500-char cap, 20 req/min, 15s cache"]
+    B1 -- "Live DB Mutator" --> DB[("Live Database\nSQLite WAL or PostgreSQL")]
     B2 -- "cache hit" --> B8["Block 8: Strict DB-Only Grounded Answer and Audit Log"]
     B2 -- "cache miss" --> B3["Block 3: Intent and PII/PHI Gatekeeper"]
 
     B3 -- "blocked" --> B8
     B3 -- "allowed" --> B4["Block 4: Live Metadata and 5s Schema Cache"]
+    B4 <-- "read tables and columns" --> DB
 
     B4 -- "no authorized tables" --> B8
     B4 -- "schema ready" --> B5["Block 5: Guarded SQL Generator - Gemini 2.5 Flash or Groq fallback"]
@@ -22,10 +24,12 @@ flowchart TD
     B5 --> B6["Block 6: sqlglot AST Validator and Rewriter - SELECT-only, tenant_id, city, LIMIT 50"]
     B6 -- "syntax retry max 2" --> B5
     B6 -- "access denied" --> B8
-    B6 -- "validated" --> B7["Block 7: Read-Only Executor - SQLite WAL mode=ro or Postgres pool, 5s timeout"]
+    B6 -- "validated" --> B7["Block 7: Read-Only Executor - SQLite mode=ro or Postgres pool, 5s timeout"]
+    B7 <-- "read-only SELECT and rows" --> DB
 
     B7 -- "schema drift retry" --> B5
     B7 -- "rows returned" --> B8
+    B8 -- "save SQL, tokens and cost" --> ADB[("Audit Database\ndb_agent_audit.db")]
 ```
 
 ---

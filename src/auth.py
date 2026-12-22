@@ -27,6 +27,7 @@ _KEY_STORE_TTL_S = 15.0
 class Principal:
     subject: str
     tenant_id: str
+    role: str = "query"
 
 
 def invalidate_key_store_cache() -> None:
@@ -84,7 +85,8 @@ def validate_auth_config() -> None:
         raise RuntimeError(
             "Authentication is not configured: set JWT_SECRET, API_KEYS_JSON, or API_KEY_STORE_PATH."
         )
-    for key_hash, tid in settings.api_keys_json.items():
+    for key_hash, raw_val in settings.api_keys_json.items():
+        tid = raw_val.split(":", 1)[0]
         if tid not in TENANT_POLICIES:
             raise RuntimeError(
                 f"API_KEYS_JSON maps key hash '{key_hash[:8]}...' to unknown tenant '{tid}'."
@@ -124,9 +126,10 @@ def verify_bearer_token(token: str) -> Principal:
 
         sub = str(payload.get("sub", "")).strip()
         tid = str(payload.get("tenant_id", "")).strip()
+        role = str(payload.get("role", "query")).strip().lower() or "query"
         if not sub or tid not in TENANT_POLICIES:
             raise _unauthorized("JWT missing valid sub or authorized tenant_id.")
-        return Principal(subject=sub, tenant_id=tid)
+        return Principal(subject=sub, tenant_id=tid, role=role)
 
     # API key path: check key store (with expiry & revocation) and API_KEYS_JSON
     candidate_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -145,21 +148,27 @@ def verify_bearer_token(token: str) -> Principal:
                 if now_dt >= exp_dt:
                     raise _unauthorized("API key has expired.")
             tid = str(rec.get("tenant_id", ""))
+            role = str(rec.get("role", "query")).strip().lower() or "query"
             if tid not in TENANT_POLICIES:
                 raise _unauthorized("Invalid tenant for API key.")
-            return Principal(subject=f"key:{rec.get('key_id', stored_hash[:12])}", tenant_id=tid)
+            return Principal(subject=f"key:{rec.get('key_id', stored_hash[:12])}", tenant_id=tid, role=role)
 
     matched_hash: Optional[str] = None
     matched_tenant: Optional[str] = None
-    for stored_hash, tid in settings.api_keys_json.items():
+    matched_role: str = "query"
+    for stored_hash, raw_val in settings.api_keys_json.items():
         if hmac.compare_digest(candidate_hash, stored_hash):
             matched_hash = stored_hash
-            matched_tenant = tid
+            if ":" in raw_val:
+                matched_tenant, matched_role = raw_val.split(":", 1)
+                matched_role = matched_role.strip().lower() or "query"
+            else:
+                matched_tenant = raw_val
 
     if not matched_tenant or matched_tenant not in TENANT_POLICIES or not matched_hash:
         raise _unauthorized("Invalid API key.")
 
-    return Principal(subject=f"apikey:{matched_hash[:12]}", tenant_id=matched_tenant)
+    return Principal(subject=f"apikey:{matched_hash[:12]}", tenant_id=matched_tenant, role=matched_role)
 
 
 def require_principal(authorization: Optional[str] = Header(default=None)) -> Principal:
@@ -170,6 +179,14 @@ def require_principal(authorization: Optional[str] = Header(default=None)) -> Pr
     if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
         raise _unauthorized("Authorization header must be 'Bearer <token>'.")
     return verify_bearer_token(parts[1].strip())
+
+
+def require_admin_principal(authorization: Optional[str] = Header(default=None)) -> Principal:
+    """FastAPI dependency requiring an authenticated Principal with admin role."""
+    principal = require_principal(authorization)
+    if principal.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin role required for DB write console.")
+    return principal
 
 
 def _cli() -> None:

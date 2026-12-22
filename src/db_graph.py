@@ -234,7 +234,7 @@ class RealtimeDBAgent:
             "(for example, a dropped table such as hotel_revenue or an out-of-scope domain), return an empty string '' — "
             "NEVER substitute an unrelated table or approximate a missing metric (like calculating revenue from bookings * nightly_rate)."
         )
-        redacted_q, redact_count = self.redactor.redact(state["tenant_id"], state["question"])
+        redacted_q, redact_count = await self.redactor.aredact(state["tenant_id"], state["question"])
         if redact_count:
             self.audit.log_telemetry(
                 query_id=state["query_id"],
@@ -383,7 +383,7 @@ class RealtimeDBAgent:
                     "3. If a requested detail is null or missing in 'Live DB Rows', explicitly state that it is not recorded in the database.\n"
                     "4. If 'Live DB Rows' do not contain the answer, say: 'I checked the database, and that information is not available in your authorized scope.'"
                 )
-                redacted_q, _ = self.redactor.redact(state["tenant_id"], state["question"])
+                redacted_q, _ = await self.redactor.aredact(state["tenant_id"], state["question"])
                 user = f"Question: {redacted_q}\nLive DB Rows:\n{json.dumps(rows, separators=(',', ':'))}"
                 raw_answer = await self.llm.ainvoke_text(system, user, stage="grounded_answer")
                 answer, used_fallback = verify_and_ground_answer(raw_answer, rows, redacted_q)

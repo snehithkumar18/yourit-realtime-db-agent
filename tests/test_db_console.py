@@ -10,7 +10,12 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app as app_module
-from tests.conftest import TEST_API_KEY_ALPHA, TEST_API_KEY_HOTEL
+from tests.conftest import (
+    TEST_API_KEY_ALPHA,
+    TEST_API_KEY_ALPHA_ADMIN,
+    TEST_API_KEY_HOTEL,
+    TEST_API_KEY_HOTEL_ADMIN,
+)
 
 client = TestClient(app_module.app)
 
@@ -22,11 +27,13 @@ def test_db_console_route_and_auth() -> None:
     assert "script-src 'self'" in r.headers.get("content-security-policy", "")
 
     assert client.get("/api/db/records?table=hotels").status_code == 401
+    # Query-only key gets 403 on /api/db/*
+    assert client.get("/api/db/records?table=hotels", headers={"Authorization": f"Bearer {TEST_API_KEY_HOTEL}"}).status_code == 403
 
 
 def test_db_records_crud_enforces_tenant_policy_and_audits() -> None:
-    h_hotel = {"Authorization": f"Bearer {TEST_API_KEY_HOTEL}"}
-    h_alpha = {"Authorization": f"Bearer {TEST_API_KEY_ALPHA}"}
+    h_hotel = {"Authorization": f"Bearer {TEST_API_KEY_HOTEL_ADMIN}"}
+    h_alpha = {"Authorization": f"Bearer {TEST_API_KEY_ALPHA_ADMIN}"}
 
     # 1. Insert approved hotel row (server forces tenant_id & city)
     r_ins = client.post(
@@ -70,7 +77,7 @@ def test_db_records_crud_enforces_tenant_policy_and_audits() -> None:
 
 
 def test_nl_write_preview_blocks_pii_and_does_not_mutate_until_confirmed(monkeypatch) -> None:
-    h_hotel = {"Authorization": f"Bearer {TEST_API_KEY_HOTEL}"}
+    h_hotel = {"Authorization": f"Bearer {TEST_API_KEY_HOTEL_ADMIN}"}
     agent = app_module._get_agent()
 
     async def fake_plan(system, user, schema, stage="nl_write_plan"):
@@ -105,7 +112,7 @@ def test_nl_write_preview_blocks_pii_and_does_not_mutate_until_confirmed(monkeyp
 
 
 def test_nl_write_preview_normalizes_schema_formats_and_warns_on_missing_cols(monkeypatch) -> None:
-    h_alpha = {"Authorization": f"Bearer {TEST_API_KEY_ALPHA}"}
+    h_alpha = {"Authorization": f"Bearer {TEST_API_KEY_ALPHA_ADMIN}"}
     agent = app_module._get_agent()
 
     async def fake_insert_plan(system, user, schema, stage="nl_write_plan"):

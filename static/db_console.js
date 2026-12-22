@@ -93,6 +93,7 @@ async function writeRow(method) {
   if (method === 'PATCH') {
     const rid = Number(document.getElementById('editRowId').value);
     if (!rid) { msgEl.textContent = 'Enter Row ID for update.'; return; }
+    if (!window.confirm(`Confirm updating row ${rid} in ${tbl}?`)) return;
     payload.row_id = rid;
   }
   const res = await fetch('/api/db/records', {
@@ -108,6 +109,7 @@ async function writeRow(method) {
 }
 
 async function deleteRow(tbl, rowId) {
+  if (!window.confirm(`Confirm deleting row ${rowId} from ${tbl}?`)) return;
   const res = await fetch(`/api/db/records?table=${encodeURIComponent(tbl)}&row_id=${encodeURIComponent(rowId)}`, {
     method: 'DELETE',
     headers: authHeaders(),

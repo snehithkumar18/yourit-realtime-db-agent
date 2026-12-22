@@ -57,7 +57,16 @@ async def _run_pg_rls_suite() -> None:
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
             await conn.fetch("SELECT full_name FROM patients")
 
-        # 4. Timeout test: pg_sleep(10) cancelled within statement_timeout
+        # 4. Separate redactor_ro role can read PII columns for redaction, while agent_ro cannot
+        red_dsn = AGENT_DSN.replace("agent_ro:", "redactor_ro:")
+        red_conn = await asyncpg.connect(red_dsn)
+        try:
+            red_rows = await red_conn.fetch("SELECT full_name FROM patients WHERE tenant_id = 'hospital_alpha'")
+            assert red_rows
+        finally:
+            await red_conn.close()
+
+        # 5. Timeout test: pg_sleep(10) cancelled within statement_timeout
         async with conn.transaction(readonly=True):
             await conn.execute("SET LOCAL statement_timeout = 300")
             with pytest.raises(asyncpg.QueryCanceledError):

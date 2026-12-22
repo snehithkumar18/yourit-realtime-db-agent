@@ -78,15 +78,15 @@ def test_audit_hashes_question_and_logs_cache_hit(monkeypatch, tmp_path: Path) -
 def test_production_startup_guard_rejects_bad_configs() -> None:
     with pytest.raises(RuntimeError, match="DEMO_MODE"):
         validate_runtime_config(
-            Settings(app_env="production", demo_mode=True, database_url="postgresql://u:p@h/db", jwt_secret="x" * 32)
+            Settings(app_env="production", demo_mode=True, db_console_enabled=False, database_url="postgresql://u:p@h/db", jwt_secret="x" * 32)
         )
     with pytest.raises(RuntimeError, match="DATABASE_URL"):
         validate_runtime_config(
-            Settings(app_env="production", demo_mode=False, database_url="", jwt_secret="x" * 32)
+            Settings(app_env="production", demo_mode=False, db_console_enabled=False, database_url="", jwt_secret="x" * 32)
         )
     with pytest.raises(RuntimeError, match="JWT_SECRET"):
         validate_runtime_config(
-            Settings(app_env="production", demo_mode=False, database_url="postgresql://u:p@h/db", jwt_secret="short")
+            Settings(app_env="production", demo_mode=False, db_console_enabled=False, database_url="postgresql://u:p@h/db", jwt_secret="short")
         )
     with pytest.raises(RuntimeError, match="DB_BACKEND=sqlite"):
         validate_runtime_config(

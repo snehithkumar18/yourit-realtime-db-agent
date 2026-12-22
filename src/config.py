@@ -51,6 +51,7 @@ class Settings:
     pg_pool_min_size: int = int(os.getenv("PG_POOL_MIN_SIZE", "1"))
     pg_pool_max_size: int = int(os.getenv("PG_POOL_MAX_SIZE", "10"))
     pg_introspect_url: str = os.getenv("PG_INTROSPECT_URL", "").strip()
+    pg_redactor_url: str = os.getenv("PG_REDACTOR_URL", "").strip()
     pg_lock_timeout_ms: int = int(os.getenv("PG_LOCK_TIMEOUT_MS", "2000"))
     pg_idle_in_tx_timeout_ms: int = int(os.getenv("PG_IDLE_IN_TX_TIMEOUT_MS", "10000"))
     audit_store_raw_question: bool = os.getenv("AUDIT_STORE_RAW_QUESTION", "false").strip().lower() == "true"
@@ -67,6 +68,7 @@ class Settings:
         x.strip() for x in os.getenv("TRUSTED_PROXIES", "").split(",") if x.strip()
     )
     demo_mode: bool = os.getenv("DEMO_MODE", "").strip().lower() == "true"
+    db_console_enabled: bool = os.getenv("DB_CONSOLE_ENABLED", "false").strip().lower() == "true"
 
     @property
     def active_backend(self) -> str:
@@ -91,6 +93,8 @@ def validate_runtime_config(cfg: Settings | None = None) -> None:
     if c.app_env == "production":
         if c.demo_mode:
             raise RuntimeError("Production startup refused: DEMO_MODE=true is forbidden in production.")
+        if c.db_console_enabled:
+            raise RuntimeError("Production startup refused: DB_CONSOLE_ENABLED=true is forbidden in production.")
         if not c.database_url.startswith("postgres"):
             raise RuntimeError("Production startup refused: DATABASE_URL (PostgreSQL) is required.")
         if len(c.jwt_secret) < 32:

@@ -22,6 +22,10 @@ async def seed_postgres_rls(admin_dsn: str, agent_password: str = "agent_ro_pass
                     CREATE ROLE agent_ro LOGIN PASSWORD '{agent_password}'
                         NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
                 END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'redactor_ro') THEN
+                    CREATE ROLE redactor_ro LOGIN PASSWORD '{agent_password}'
+                        NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
+                END IF;
             END $$;
             """
         )
@@ -204,6 +208,16 @@ async def seed_postgres_rls(admin_dsn: str, agent_password: str = "agent_ro_pass
             "GRANT SELECT (appt_id, tenant_id, patient_id, dept_name, appt_date, status) ON appointments TO agent_ro;"
         )
         # patient_medical_records: ZERO grants to agent_ro
+
+        # Separate restricted role `redactor_ro`: SELECT only on PII name/phone columns for redaction
+        await conn.execute("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM redactor_ro;")
+        await conn.execute("GRANT USAGE ON SCHEMA public TO redactor_ro;")
+        await conn.execute(
+            "GRANT SELECT (tenant_id, full_name, parent_name, phone) ON patients TO redactor_ro;"
+        )
+        await conn.execute(
+            "GRANT SELECT (tenant_id, guest_name) ON hotel_bookings TO redactor_ro;"
+        )
     finally:
         await conn.close()
 

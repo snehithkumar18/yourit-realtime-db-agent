@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
 import time
@@ -35,10 +36,7 @@ class PIIRedactor:
         policy = get_policy(tenant_id)
         db_tenant = policy.forced_filters.get("tenant_id", tenant_id)
         terms: Set[str] = set()
-        try:
-            conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True, timeout=2.0)
-        except Exception:
-            return []
+        conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True, timeout=2.0)
         try:
             queries = (
                 ("patients", ("full_name", "parent_name", "phone")),
@@ -52,48 +50,103 @@ class PIIRedactor:
                 if tbl not in existing:
                     continue
                 for col in cols:
-                    try:
-                        rows = conn.execute(
-                            f"SELECT DISTINCT {col} FROM {tbl} WHERE tenant_id = ?", (db_tenant,)
-                        ).fetchall()
-                        for (val,) in rows:
-                            s = str(val or "").strip()
-                            if len(s) >= 4:
-                                terms.add(s)
-                            # Also add individual name tokens >= 4 chars
-                            for part in re.split(r"\s+", s):
-                                if len(part) >= 4:
-                                    terms.add(part)
-                    except Exception:
-                        continue
+                    rows = conn.execute(
+                        f"SELECT DISTINCT {col} FROM {tbl} WHERE tenant_id = ?", (db_tenant,)
+                    ).fetchall()
+                    for (val,) in rows:
+                        s = str(val or "").strip()
+                        if len(s) >= 4:
+                            terms.add(s)
+                        for part in re.split(r"\s+", s):
+                            if len(part) >= 4:
+                                terms.add(part)
         finally:
             conn.close()
         return sorted(terms, key=len, reverse=True)
 
+    async def _load_terms_postgres(self, tenant_id: str) -> List[str]:
+        import asyncpg
+
+        dsn = settings.pg_redactor_url
+        if not dsn:
+            raise RuntimeError("PG_REDACTOR_URL is required to load PII redaction terms on PostgreSQL.")
+        policy = get_policy(tenant_id)
+        db_tenant = policy.forced_filters.get("tenant_id", tenant_id)
+        terms: Set[str] = set()
+        conn = await asyncpg.connect(dsn, timeout=settings.sql_timeout_s)
+        try:
+            for tbl, cols in (("patients", ("full_name", "parent_name", "phone")), ("hotel_bookings", ("guest_name",))):
+                for col in cols:
+                    rows = await conn.fetch(
+                        f"SELECT DISTINCT {col} FROM {tbl} WHERE tenant_id = $1", db_tenant
+                    )
+                    for r in rows:
+                        s = str(r[0] or "").strip()
+                        if len(s) >= 4:
+                            terms.add(s)
+                        for part in re.split(r"\s+", s):
+                            if len(part) >= 4:
+                                terms.add(part)
+        finally:
+            await conn.close()
+        return sorted(terms, key=len, reverse=True)
+
     def refresh_if_needed(self, tenant_id: str) -> None:
         now = time.monotonic()
-        if (now - self._last_refresh.get(tenant_id, 0.0)) < self._ttl_s:
+        if tenant_id in self._last_refresh and (now - self._last_refresh[tenant_id]) < self._ttl_s:
             return
-        terms = self._load_terms_sqlite(tenant_id) if settings.active_backend == "sqlite" else []
+        try:
+            if settings.active_backend == "postgres":
+                try:
+                    asyncio.get_running_loop()
+                    raise RuntimeError("Call arefresh_if_needed() inside an async event loop.")
+                except RuntimeError as e:
+                    if "arefresh_if_needed" in str(e):
+                        raise
+                    terms = asyncio.run(self._load_terms_postgres(tenant_id))
+            else:
+                terms = self._load_terms_sqlite(tenant_id)
+        except Exception as exc:
+            raise RuntimeError(f"Failed to load PII redaction terms; blocking LLM call: {exc}") from exc
         patterns = [re.compile(rf"(?<!\w){re.escape(t)}(?!\w)", re.IGNORECASE) for t in terms]
         self._terms_by_tenant[tenant_id] = patterns
         self._last_refresh[tenant_id] = now
 
-    def redact(self, tenant_id: str, text: str) -> Tuple[str, int]:
-        """Replace known DB PII terms and phone/Aadhaar patterns with [REDACTED]."""
-        self.refresh_if_needed(tenant_id)
+    async def arefresh_if_needed(self, tenant_id: str) -> None:
+        now = time.monotonic()
+        if tenant_id in self._last_refresh and (now - self._last_refresh[tenant_id]) < self._ttl_s:
+            return
+        try:
+            if settings.active_backend == "postgres":
+                terms = await self._load_terms_postgres(tenant_id)
+            else:
+                terms = await asyncio.to_thread(self._load_terms_sqlite, tenant_id)
+        except Exception as exc:
+            raise RuntimeError(f"Failed to load PII redaction terms; blocking LLM call: {exc}") from exc
+        patterns = [re.compile(rf"(?<!\w){re.escape(t)}(?!\w)", re.IGNORECASE) for t in terms]
+        self._terms_by_tenant[tenant_id] = patterns
+        self._last_refresh[tenant_id] = now
+
+    def _apply_redaction(self, tenant_id: str, text: str) -> Tuple[str, int]:
         count = 0
         out = text
-
         for rx in (_AADHAAR_RE, _PHONE_RE):
             out, n = rx.subn("[REDACTED]", out)
             count += n
-
         for pat in self._terms_by_tenant.get(tenant_id, []):
             out, n = pat.subn("[REDACTED]", out)
             count += n
-
         return out, count
+
+    def redact(self, tenant_id: str, text: str) -> Tuple[str, int]:
+        """Replace known DB PII terms and phone/Aadhaar patterns with [REDACTED]."""
+        self.refresh_if_needed(tenant_id)
+        return self._apply_redaction(tenant_id, text)
+
+    async def aredact(self, tenant_id: str, text: str) -> Tuple[str, int]:
+        """Async version for FastAPI/LangGraph event loop."""
+        await self.arefresh_if_needed(tenant_id)
+        return self._apply_redaction(tenant_id, text)
 
 
 def verify_and_ground_answer(

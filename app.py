@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
-from src.auth import Principal, require_principal, validate_auth_config
+from src.auth import Principal, require_admin_principal, require_principal, validate_auth_config
 from src.config import BASE_DIR, settings, validate_runtime_config
 from src.db_graph import RealtimeDBAgent, invalidate_query_cache
 from src.db_setup import init_enterprise_db
@@ -187,6 +187,8 @@ async def home() -> FileResponse:
 
 @app.get("/db-console")
 async def db_console() -> FileResponse:
+    if not settings.db_console_enabled:
+        raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(BASE_DIR / "static" / "db_console.html")
 
 
@@ -244,12 +246,88 @@ def _pk_column(table: str, cols: list[str]) -> str:
     return cols[0]
 
 
-@app.get("/api/db/records")
-async def db_list_records(
-    table: str, principal: Principal = Depends(require_principal)
-) -> JSONResponse:
+def _require_db_console() -> None:
+    if not settings.db_console_enabled:
+        raise HTTPException(status_code=404, detail="Not found")
     if settings.active_backend != "sqlite":
         raise HTTPException(status_code=501, detail="DB console writes are enabled for local SQLite POC.")
+
+
+def _validate_and_coerce_write(
+    conn: sqlite3.Connection,
+    tenant_id: str,
+    table: str,
+    data: Dict[str, Any],
+    is_insert: bool,
+) -> tuple[str, list[str], Dict[str, Any]]:
+    """Validate column names, types, NOT NULL required fields, and tenant-scoped FK references."""
+    policy = get_policy(tenant_id)
+    live_schema_sync = {
+        r[0]: [c[1] for c in conn.execute(f'PRAGMA table_info("{r[0]}")').fetchall()]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
+    }
+    if table.strip().lower() not in {t.lower() for t in live_schema_sync}:
+        raise HTTPException(status_code=403, detail=f"Table '{table}' is not available.")
+
+    info = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
+    col_types = {r[1].lower(): str(r[2] or "TEXT").upper() for r in info}
+    forced_l = {k.lower() for k in policy.forced_filters}
+    required = [
+        r[1].lower()
+        for r in info
+        if r[3] == 1 and r[5] == 0 and r[1].lower() not in forced_l
+    ]
+
+    coerced: Dict[str, Any] = {}
+    for k, v in data.items():
+        kl = k.strip().lower()
+        if kl in forced_l:
+            continue
+        ctype = col_types.get(kl, "TEXT")
+        if "INT" in ctype:
+            if isinstance(v, bool) or not isinstance(v, (int, str)):
+                raise HTTPException(status_code=400, detail=f"Column '{kl}' requires an integer.")
+            if isinstance(v, str):
+                try:
+                    v = int(v.strip())
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=f"Column '{kl}' requires an integer.") from exc
+        else:
+            if v is None or str(v).strip() == "":
+                raise HTTPException(status_code=400, detail=f"Column '{kl}' cannot be empty.")
+            v = str(v).strip()
+
+        # Verify FK references stay within tenant scope and exist
+        if kl == "hotel_id" and table.lower() != "hotels":
+            row = conn.execute(
+                "SELECT 1 FROM hotels WHERE hotel_id = ? AND tenant_id = ? AND city = ?",
+                (v, policy.forced_filters.get("tenant_id", ""), policy.forced_filters.get("city", "")),
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=400, detail=f"Referenced hotel_id={v} does not exist in your tenant scope.")
+        if kl == "patient_id" and table.lower() != "patients":
+            row = conn.execute(
+                "SELECT 1 FROM patients WHERE patient_id = ? AND tenant_id = ?",
+                (v, policy.forced_filters.get("tenant_id", "")),
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=400, detail=f"Referenced patient_id={v} does not exist in your tenant scope.")
+
+        coerced[kl] = v
+
+    if is_insert:
+        missing = [c for c in required if c not in coerced]
+        if missing:
+            raise HTTPException(status_code=400, detail=f"Missing required field(s): {', '.join(missing)}.")
+
+    return table, list(coerced.keys()), coerced
+
+
+@app.get("/api/db/records")
+async def db_list_records(
+    table: str, principal: Principal = Depends(require_admin_principal)
+) -> JSONResponse:
+    _require_db_console()
     agent = _get_agent()
     live_schema = await agent.get_schema(principal.tenant_id)
     real_tbl, _ = _validate_write_table_and_cols(principal.tenant_id, table, [], live_schema)
@@ -269,11 +347,10 @@ async def db_list_records(
 
 @app.post("/api/db/records")
 async def db_insert_record(
-    req: DBWriteRequest, principal: Principal = Depends(require_principal)
+    req: DBWriteRequest, principal: Principal = Depends(require_admin_principal)
 ) -> JSONResponse:
     _check_rate_limit(principal.subject)
-    if settings.active_backend != "sqlite":
-        raise HTTPException(status_code=501, detail="DB console writes are enabled for local SQLite POC.")
+    _require_db_console()
     t0 = time.perf_counter()
     agent = _get_agent()
     live_schema = await agent.get_schema(principal.tenant_id)
@@ -289,15 +366,20 @@ async def db_insert_record(
     if not clean_cols:
         raise HTTPException(status_code=400, detail="Provide at least one approved column in data.")
     policy = get_policy(principal.tenant_id)
-    insert_cols = clean_cols + list(policy.forced_filters.keys())
-    insert_vals = [req.data[c] for c in clean_cols] + list(policy.forced_filters.values())
-    placeholders = ", ".join("?" for _ in insert_cols)
-    sql = f'INSERT INTO "{real_tbl}" ({", ".join(f"""\"{c}\"""" for c in insert_cols)}) VALUES ({placeholders})'
     conn = sqlite3.connect(settings.db_path, timeout=5.0)
     try:
+        _, clean_cols, coerced = _validate_and_coerce_write(
+            conn, principal.tenant_id, real_tbl, {c: req.data[c] for c in clean_cols}, is_insert=True
+        )
+        insert_cols = clean_cols + list(policy.forced_filters.keys())
+        insert_vals = [coerced[c] for c in clean_cols] + list(policy.forced_filters.values())
+        placeholders = ", ".join("?" for _ in insert_cols)
+        sql = f'INSERT INTO "{real_tbl}" ({", ".join(f"""\"{c}\"""" for c in insert_cols)}) VALUES ({placeholders})'
         cur = conn.execute(sql, insert_vals)
         conn.commit()
         new_id = cur.lastrowid
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid write request: {exc}") from exc
     finally:
         conn.close()
     invalidate_schema_cache()
@@ -311,11 +393,10 @@ async def db_insert_record(
 
 @app.patch("/api/db/records")
 async def db_update_record(
-    req: DBWriteRequest, principal: Principal = Depends(require_principal)
+    req: DBWriteRequest, principal: Principal = Depends(require_admin_principal)
 ) -> JSONResponse:
     _check_rate_limit(principal.subject)
-    if settings.active_backend != "sqlite":
-        raise HTTPException(status_code=501, detail="DB console writes are enabled for local SQLite POC.")
+    _require_db_console()
     if req.row_id is None:
         raise HTTPException(status_code=400, detail="row_id is required for update.")
     t0 = time.perf_counter()
@@ -334,15 +415,20 @@ async def db_update_record(
         raise HTTPException(status_code=400, detail="Provide at least one approved column to update.")
     policy = get_policy(principal.tenant_id)
     pk = _pk_column(real_tbl, live_schema[real_tbl])
-    set_clause = ", ".join(f'"{c}" = ?' for c in clean_cols)
-    where_parts = [f'"{pk}" = ?'] + [f'"{k}" = ?' for k in policy.forced_filters]
-    params = [req.data[c] for c in clean_cols] + [req.row_id] + list(policy.forced_filters.values())
-    sql = f'UPDATE "{real_tbl}" SET {set_clause} WHERE {" AND ".join(where_parts)}'
     conn = sqlite3.connect(settings.db_path, timeout=5.0)
     try:
+        _, clean_cols, coerced = _validate_and_coerce_write(
+            conn, principal.tenant_id, real_tbl, {c: req.data[c] for c in clean_cols}, is_insert=False
+        )
+        set_clause = ", ".join(f'"{c}" = ?' for c in clean_cols)
+        where_parts = [f'"{pk}" = ?'] + [f'"{k}" = ?' for k in policy.forced_filters]
+        params = [coerced[c] for c in clean_cols] + [req.row_id] + list(policy.forced_filters.values())
+        sql = f'UPDATE "{real_tbl}" SET {set_clause} WHERE {" AND ".join(where_parts)}'
         cur = conn.execute(sql, params)
         conn.commit()
         updated = cur.rowcount
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid update request: {exc}") from exc
     finally:
         conn.close()
     if updated == 0:
@@ -358,11 +444,10 @@ async def db_update_record(
 
 @app.delete("/api/db/records")
 async def db_delete_record(
-    table: str, row_id: int, principal: Principal = Depends(require_principal)
+    table: str, row_id: int, principal: Principal = Depends(require_admin_principal)
 ) -> JSONResponse:
     _check_rate_limit(principal.subject)
-    if settings.active_backend != "sqlite":
-        raise HTTPException(status_code=501, detail="DB console writes are enabled for local SQLite POC.")
+    _require_db_console()
     t0 = time.perf_counter()
     agent = _get_agent()
     live_schema = await agent.get_schema(principal.tenant_id)
@@ -398,19 +483,18 @@ async def db_delete_record(
 
 @app.post("/api/db/nl-preview")
 async def db_nl_preview(
-    req: NLWriteRequest, principal: Principal = Depends(require_principal)
+    req: NLWriteRequest, principal: Principal = Depends(require_admin_principal)
 ) -> JSONResponse:
     """Convert clean English instruction into a policy-validated WritePlan preview (never commits)."""
     _check_rate_limit(principal.subject)
-    if settings.active_backend != "sqlite":
-        raise HTTPException(status_code=501, detail="DB console writes are enabled for local SQLite POC.")
+    _require_db_console()
 
     agent = _get_agent()
     live_schema = await agent.get_schema(principal.tenant_id)
     if not live_schema:
         raise HTTPException(status_code=403, detail="No writable tables in your tenant scope.")
 
-    redacted_inst, _ = agent.redactor.redact(principal.tenant_id, req.instruction)
+    redacted_inst, _ = await agent.redactor.aredact(principal.tenant_id, req.instruction)
     policy = get_policy(principal.tenant_id)
     # Fetch column types, NOT NULL constraints, and 2 sample rows (approved cols only) for format/style matching
     col_types: Dict[str, str] = {}

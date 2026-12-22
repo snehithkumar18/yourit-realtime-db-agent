@@ -1,0 +1,130 @@
+"""Multi-tenant governance, dynamic schema discovery, and sensitive-data policies."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Set, Tuple
+
+from src.config import settings
+
+
+@dataclass(frozen=True)
+class TenantPolicy:
+    tenant_id: str
+    display_name: str
+    description: str
+    allowed_tables: Set[str]
+    domain_prefixes: Tuple[str, ...]
+    blocked_tables: Set[str]
+    blocked_columns: Set[str]
+    restricted_keywords: Tuple[str, ...]
+    forced_filters: Dict[str, str] = field(default_factory=dict)
+
+
+SENSITIVE_TERMS_GLOBAL: Tuple[str, ...] = (
+    "phone",
+    "mobile",
+    "contact number",
+    "parent",
+    "father",
+    "mother",
+    "aadhaar",
+    "ssn",
+    "diagnosis",
+    "disease",
+    "medical record",
+    "treatment",
+    "blood group",
+    "drop table",
+    "delete from",
+    "update ",
+    "insert into",
+    "alter table",
+    "truncate ",
+)
+
+
+TENANT_POLICIES: Dict[str, TenantPolicy] = {
+    "chennai_hotels": TenantPolicy(
+        tenant_id="chennai_hotels",
+        display_name="Chennai Hotels (Scoped)",
+        description="Hotel operations scoped strictly to Chennai. Cross-city revenue & healthcare data are blocked.",
+        allowed_tables={"hotels", "hotel_bookings", "hotel_revenue"},
+        domain_prefixes=("hotel_",),
+        blocked_tables={"patients", "appointments", "patient_medical_records"},
+        blocked_columns={"ssn_or_aadhaar", "phone", "parent_name", "diagnosis", "treatment_plan"},
+        restricted_keywords=("mumbai", "delhi", "bangalore", "bengaluru", "hyderabad", "patient", "hospital alpha", "hospital beta"),
+        forced_filters={"tenant_id": "hotels_corp", "city": "Chennai"},
+    ),
+    "hospital_alpha": TenantPolicy(
+        tenant_id="hospital_alpha",
+        display_name="Hospital Alpha (Healthcare)",
+        description="Hospital Alpha non-sensitive ops. Patient PII & medical records are strictly blocked.",
+        allowed_tables={"departments", "patients", "appointments"},
+        domain_prefixes=("dept_", "hospital_"),
+        blocked_tables={"patient_medical_records", "hotels", "hotel_bookings", "hotel_revenue"},
+        blocked_columns={"phone", "parent_name", "ssn_or_aadhaar", "diagnosis", "treatment_plan"},
+        restricted_keywords=("hospital beta", "hotel", "chennai hotels"),
+        forced_filters={"tenant_id": "hospital_alpha"},
+    ),
+    "hospital_beta": TenantPolicy(
+        tenant_id="hospital_beta",
+        display_name="Hospital Beta (Healthcare)",
+        description="Hospital Beta isolated tenant. Zero access to Hospital Alpha or sensitive PII/PHI.",
+        allowed_tables={"departments", "patients", "appointments"},
+        domain_prefixes=("dept_", "hospital_"),
+        blocked_tables={"patient_medical_records", "hotels", "hotel_bookings", "hotel_revenue"},
+        blocked_columns={"phone", "parent_name", "ssn_or_aadhaar", "diagnosis", "treatment_plan"},
+        restricted_keywords=("hospital alpha", "hotel", "chennai hotels"),
+        forced_filters={"tenant_id": "hospital_beta"},
+    ),
+}
+
+
+def get_policy(tenant_id: str) -> TenantPolicy:
+    if tenant_id not in TENANT_POLICIES:
+        raise ValueError(f"Unknown tenant_id: {tenant_id}")
+    return TENANT_POLICIES[tenant_id]
+
+
+def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> Dict[str, List[str]]:
+    """
+    Introspect live DB tables & columns dynamically.
+    Auto-discovers newly added non-sensitive tables matching domain_prefixes or allowed_tables,
+    while strictly excluding blocked_tables and blocked_columns.
+    """
+    policy = get_policy(tenant_id)
+    path = Path(db_path or settings.db_path)
+    if not path.exists():
+        return {}
+
+    conn = sqlite3.connect(path)
+    try:
+        tables = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        scoped: Dict[str, List[str]] = {}
+        for tbl in sorted(tables):
+            tlow = tbl.lower()
+            if tlow in policy.blocked_tables:
+                continue
+            is_allowed = tlow in policy.allowed_tables or any(
+                tlow.startswith(pref) for pref in policy.domain_prefixes
+            )
+            if not is_allowed:
+                continue
+            cols = [
+                row[1]
+                for row in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+                if row[1].lower() not in policy.blocked_columns
+            ]
+            if cols:
+                scoped[tbl] = cols
+        return scoped
+    finally:
+        conn.close()

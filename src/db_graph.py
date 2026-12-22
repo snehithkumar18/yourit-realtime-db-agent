@@ -228,12 +228,12 @@ class RealtimeDBAgent:
             "1. Generate ONE read-only SELECT query (never SELECT *).\n"
             "2. Do NOT add a WHERE tenant_id = ... clause — the security layer injects tenant_id automatically.\n"
             "3. Never reference blocked/missing tables or columns.\n"
-            "4. Table selection rule: for questions about departments, floors, or available doctors/head doctors "
+            "4. Table selection & case-insensitive filter rule: for questions about departments, floors, or available doctors/head doctors "
             "(without mentioning appointments, dates, or booking status), ALWAYS query 'departments' (dept_name, head_doctor, floor), "
-            "NOT 'appointments'. For hotel room counts or rates, ALWAYS query 'hotels', NOT 'hotel_bookings'.\n"
-            "5. If the user's question asks about a table/topic NOT in the authorized schema above "
-            "(for example, a dropped table such as hotel_revenue or an out-of-scope domain), return an empty string '' — "
-            "NEVER substitute an unrelated table or approximate a missing metric (like calculating revenue from bookings * nightly_rate)."
+            "NOT 'appointments'. For hotel room counts or rates, ALWAYS query 'hotels', NOT 'hotel_bookings'. "
+            "For text filters like status (e.g., CONFIRMED, SCHEDULED), ALWAYS use case-insensitive matching such as LOWER(status) = 'confirmed'.\n"
+            "5. ONLY if the user's question asks about a table/topic NOT in the authorized schema above, return an empty string '' — "
+            "NEVER substitute an unrelated table or approximate a missing metric when the needed table is absent from the schema above."
         )
         redacted_q, redact_count = await self.redactor.aredact(state["tenant_id"], state["question"])
         if redact_count:
@@ -374,8 +374,10 @@ class RealtimeDBAgent:
             if not rows or all(all(v is None for v in r.values()) for r in rows):
                 answer = "I checked the database, and no matching records were found in your authorized scope."
             else:
+                policy = get_policy(state["tenant_id"])
                 system = (
                     "You are a strict enterprise database assistant.\n"
+                    f"AUTHORIZED SCOPE: All 'Live DB Rows' below are already strictly filtered and verified for {policy.display_name} ({policy.forced_filters}).\n"
                     "STRICT ZERO-HALLUCINATION RULES:\n"
                     "1. Answer in clear, polite plain English (concise sentences or bullet points — NEVER output raw JSON).\n"
                     "2. Use ONLY the exact values present in 'Live DB Rows' below. NEVER use outside knowledge, NEVER guess, and NEVER invent numbers, dates, or names.\n"

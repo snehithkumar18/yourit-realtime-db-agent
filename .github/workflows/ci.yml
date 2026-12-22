@@ -43,6 +43,7 @@ jobs:
       - name: Check schema documentation drift
         run: python scripts/generate_schema_doc.py --check
       - name: Run unit, auth, and PostgreSQL RLS tests (fail on any skip)
+        shell: bash
         env:
           CI_REQUIRE_POSTGRES: "1"
           TEST_POSTGRES_ADMIN_URL: postgresql://postgres:postgres_password@127.0.0.1:5432/yourit_enterprise

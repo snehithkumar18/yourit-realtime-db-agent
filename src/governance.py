@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
 
 from src.config import settings
+
+_SCHEMA_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, List[str]]]] = {}
+_SCHEMA_TTL_SECONDS = 5.0
+
+
+def invalidate_schema_cache() -> None:
+    """Clear live metadata cache (called after schema/DB mutations)."""
+    _SCHEMA_CACHE.clear()
 
 
 @dataclass(frozen=True)
@@ -100,7 +109,13 @@ def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> Dict[s
     if not path.exists():
         return {}
 
-    conn = sqlite3.connect(path)
+    cache_key = (tenant_id, str(path))
+    now = time.monotonic()
+    cached = _SCHEMA_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _SCHEMA_TTL_SECONDS:
+        return {k: list(v) for k, v in cached[1].items()}
+
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
     try:
         tables = {
             r[0]
@@ -125,6 +140,7 @@ def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> Dict[s
             ]
             if cols:
                 scoped[tbl] = cols
+        _SCHEMA_CACHE[cache_key] = (now, {k: list(v) for k, v in scoped.items()})
         return scoped
     finally:
         conn.close()

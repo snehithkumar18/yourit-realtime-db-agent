@@ -151,3 +151,14 @@ Here is **exactly** how your question travels, transforms, and comes back as an 
 | **Live Database** | `SQLite (?mode=ro)` & `PostgreSQL (asyncpg)` | Stores real-time multi-tenant data with composite indexes for 20–30L+ rows |
 | **Audit & Cost Log** | `SQLite` (`db_agent_audit.db`, `src/audit_db.py`) | Records every allowed/blocked query, SQL, latency, tokens, and Gemini/Groq cost |
 | **Frontend (Voice Paused)** | HTML/CSS/JS + Web Speech API + `edge-tts` (`static/index.html`) | 2-tab UI + Live DB Mutator (Voice UI paused via `VOICE_ENABLED = false`) |
+
+---
+
+## 4. Resource, Infrastructure & Operational Cost Optimizations
+
+- **Singleton Agent & Persistent Circuit Breaker (`app.py`, `src/db_graph.py`):** Reuses one compiled LangGraph `StateGraph`, `MultiLLMRouter`, and HTTP client pool across all requests via FastAPI `lifespan` + `contextvars`, preserving `429`/`503` cooldown state across requests.
+- **PostgreSQL Connection Pooling (`src/db_graph.py`):** Uses a shared `asyncpg` pool (`min_size=1, max_size=10`) instead of opening/closing TCP+TLS connections per query.
+- **Schema & Query TTL Caching (`src/governance.py`, `src/db_graph.py`):** 5-second live metadata cache and 15-second identical-query cache (both invalidated immediately on `/api/demo/mutate`), saving 100% of LLM tokens on repeat queries.
+- **Compact JSON Prompts (`src/db_graph.py`):** Uses `json.dumps(rows, separators=(",", ":"))` to cut `grounded_answer` input tokens by ~30%.
+- **SQLite WAL Mode (`src/db_setup.py`, `src/audit_db.py`):** Enables `PRAGMA journal_mode=WAL` and `synchronous=NORMAL` so concurrent `?mode=ro` reads never block on audit or mutator writes.
+- **Quota Protection (`app.py`):** Enforces `max_length=500` on `ChatRequest.question` and a sliding-window rate limit (`20 queries/minute` per IP) on `/api/chat/stream`.

@@ -5,27 +5,64 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from typing import Any, Dict
+import time
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+from typing import Any, Deque, Dict
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from src.audit_db import DBAuditLog
 from src.config import BASE_DIR, settings
-from src.db_graph import RealtimeDBAgent
+from src.db_graph import RealtimeDBAgent, invalidate_query_cache
 from src.db_setup import init_enterprise_db
-from src.governance import TENANT_POLICIES, get_live_scoped_schema
+from src.governance import TENANT_POLICIES, get_live_scoped_schema, invalidate_schema_cache
 
 init_enterprise_db()
 
-app = FastAPI(title="YourIT Real-Time Multi-Tenant DB Agent", version="1.0.0")
+_agent: RealtimeDBAgent | None = None
+_RATE_WINDOW_SEC = 60.0
+_RATE_MAX_REQ = 20
+_ip_hits: Dict[str, Deque[float]] = defaultdict(deque)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global _agent
+    _agent = RealtimeDBAgent()
+    try:
+        yield
+    finally:
+        if _agent is not None:
+            await _agent.close()
+
+
+app = FastAPI(title="YourIT Real-Time Multi-Tenant DB Agent", version="1.1.0", lifespan=lifespan)
+
+
+def _get_agent() -> RealtimeDBAgent:
+    global _agent
+    if _agent is None:
+        _agent = RealtimeDBAgent()
+    return _agent
+
+
+def _check_rate_limit(client_ip: str) -> None:
+    now = time.monotonic()
+    q = _ip_hits[client_ip]
+    while q and (now - q[0]) > _RATE_WINDOW_SEC:
+        q.popleft()
+    if len(q) >= _RATE_MAX_REQ:
+        raise HTTPException(status_code=429, detail="Rate limit exceeded (max 20 queries/minute).")
+    q.append(now)
 
 
 class ChatRequest(BaseModel):
     tenant_id: str
-    question: str
+    question: str = Field(..., min_length=1, max_length=500)
 
 
 class MutateRequest(BaseModel):
@@ -61,7 +98,7 @@ async def list_tenants() -> JSONResponse:
 
 @app.get("/api/audits")
 async def list_audits() -> JSONResponse:
-    return JSONResponse({"audits": DBAuditLog().list_audits(limit=30)})
+    return JSONResponse({"audits": _get_agent().audit.list_audits(limit=30)})
 
 
 @app.post("/api/demo/mutate")
@@ -132,6 +169,8 @@ async def demo_mutate(req: MutateRequest) -> JSONResponse:
 
         raise HTTPException(status_code=400, detail=f"Unknown action: {req.action}")
     finally:
+        invalidate_schema_cache()
+        invalidate_query_cache()
         conn.close()
 
 
@@ -149,9 +188,11 @@ async def text_to_speech(req: TTSRequest) -> Response:
 
 
 @app.post("/api/chat/stream")
-async def chat_stream(req: ChatRequest) -> EventSourceResponse:
+async def chat_stream(req: ChatRequest, request: Request) -> EventSourceResponse:
     if req.tenant_id not in TENANT_POLICIES:
         raise HTTPException(status_code=400, detail="Invalid tenant_id")
+    client_ip = request.client.host if request.client else "unknown"
+    _check_rate_limit(client_ip)
 
     queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
 
@@ -160,8 +201,8 @@ async def chat_stream(req: ChatRequest) -> EventSourceResponse:
 
     async def worker() -> None:
         try:
-            agent = RealtimeDBAgent(on_progress=on_progress)
-            res = await agent.ask(req.tenant_id, req.question)
+            agent = _get_agent()
+            res = await agent.ask(req.tenant_id, req.question, on_progress=on_progress)
             await queue.put(
                 {
                     "event": "complete",

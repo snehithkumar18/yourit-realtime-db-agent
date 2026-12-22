@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import sqlite3
 import time
 import uuid
-from typing import Any, Awaitable, Callable, Dict, List, Optional, TypedDict
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
@@ -26,6 +27,17 @@ from src.sql_guard import validate_and_rewrite_sql
 
 logger = logging.getLogger(__name__)
 ProgressHook = Optional[Callable[[Dict[str, Any]], Awaitable[None]]]
+
+_cv_query_id: contextvars.ContextVar[str] = contextvars.ContextVar("db_query_id", default="")
+_cv_progress: contextvars.ContextVar[ProgressHook] = contextvars.ContextVar("db_progress", default=None)
+
+_ANSWER_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+_ANSWER_TTL_SECONDS = 15.0
+
+
+def invalidate_query_cache() -> None:
+    """Clear cached query answers (called after DB/schema mutations)."""
+    _ANSWER_CACHE.clear()
 
 
 class IntentDecision(BaseModel):
@@ -58,19 +70,20 @@ class DBState(TypedDict):
 
 
 class RealtimeDBAgent:
-    """Multi-tenant, schema-aware, zero-trust LangGraph SQL agent."""
+    """Multi-tenant, schema-aware, zero-trust LangGraph SQL agent (reusable singleton)."""
 
     def __init__(self, on_progress: ProgressHook = None) -> None:
         self.audit = DBAuditLog()
-        self._active_query_id = ""
         self.llm = MultiLLMRouter(on_telemetry=self._on_llm_tel)
-        self.on_progress = on_progress
+        self._default_progress = on_progress
+        self._pg_pool: Any = None
         self.graph = self._build_graph()
 
     async def _on_llm_tel(self, ev: Dict[str, Any]) -> None:
-        if self._active_query_id:
+        qid = _cv_query_id.get()
+        if qid:
             self.audit.log_telemetry(
-                query_id=self._active_query_id,
+                query_id=qid,
                 stage=ev["stage"],
                 provider=ev["provider"],
                 model=ev["model"],
@@ -80,15 +93,22 @@ class RealtimeDBAgent:
                 tokens_per_sec=ev["tokens_per_sec"],
                 estimated_cost_usd=ev["estimated_cost_usd"],
             )
-        if self.on_progress is not None:
-            await self.on_progress({"stage": "telemetry", "telemetry": ev})
+        hook = _cv_progress.get() or self._default_progress
+        if hook is not None:
+            await hook({"stage": "telemetry", "telemetry": ev})
 
     async def _emit(self, stage: str, message: str, extra: Dict[str, Any] | None = None) -> None:
         payload = {"stage": stage, "message": message}
         if extra:
             payload.update(extra)
-        if self.on_progress is not None:
-            await self.on_progress(payload)
+        hook = _cv_progress.get() or self._default_progress
+        if hook is not None:
+            await hook(payload)
+
+    async def close(self) -> None:
+        if self._pg_pool is not None:
+            await self._pg_pool.close()
+            self._pg_pool = None
 
     def _build_graph(self):
         g = StateGraph(DBState)
@@ -224,14 +244,15 @@ class RealtimeDBAgent:
         async def _run_pg() -> List[Dict[str, Any]]:
             import asyncpg
 
-            conn = await asyncpg.connect(settings.database_url, timeout=settings.sql_timeout_s)
-            try:
+            if self._pg_pool is None:
+                self._pg_pool = await asyncpg.create_pool(
+                    settings.database_url, min_size=1, max_size=10, timeout=settings.sql_timeout_s
+                )
+            async with self._pg_pool.acquire() as conn:
                 async with conn.transaction(readonly=True):
                     await conn.execute(f"SET LOCAL statement_timeout = {int(settings.sql_timeout_s * 1000)}")
                     recs = await conn.fetch(state["safe_sql"])
                     return [dict(r) for r in recs]
-            finally:
-                await conn.close()
 
         def _run_ro() -> List[Dict[str, Any]]:
             uri = f"file:{settings.db_path}?mode=ro"
@@ -297,7 +318,7 @@ class RealtimeDBAgent:
                     "3. If a requested detail is null or missing in 'Live DB Rows', explicitly state that it is not recorded in the database.\n"
                     "4. If 'Live DB Rows' do not contain the answer, say: 'I checked the database, and that information is not available in your authorized scope.'"
                 )
-                user = f"Question: {state['question']}\nLive DB Rows:\n{json.dumps(rows, indent=2)}"
+                user = f"Question: {state['question']}\nLive DB Rows:\n{json.dumps(rows, separators=(',', ':'))}"
                 answer = await self.llm.ainvoke_text(system, user, stage="grounded_answer")
 
         total_ms = (time.perf_counter() - state["started_perf"]) * 1000.0
@@ -314,21 +335,38 @@ class RealtimeDBAgent:
         )
         return {"answer": answer}
 
-    async def ask(self, tenant_id: str, question: str) -> DBState:
+    async def ask(self, tenant_id: str, question: str, on_progress: ProgressHook = None) -> DBState:
         qid = uuid.uuid4().hex[:10]
-        self._active_query_id = qid
-        initial: DBState = {
-            "query_id": qid,
-            "tenant_id": tenant_id,
-            "question": question,
-            "started_perf": time.perf_counter(),
-            "live_schema": {},
-            "generated_sql": "",
-            "safe_sql": "",
-            "rows": [],
-            "answer": "",
-            "status": "started",
-            "guardrail_reason": "",
-            "attempts": 0,
-        }
-        return await self.graph.ainvoke(initial)
+        t_qid = _cv_query_id.set(qid)
+        t_prog = _cv_progress.set(on_progress or self._default_progress)
+        try:
+            cache_key = (tenant_id, " ".join(question.lower().split()))
+            now = time.monotonic()
+            cached = _ANSWER_CACHE.get(cache_key)
+            if cached and (now - cached[0]) < _ANSWER_TTL_SECONDS:
+                res = dict(cached[1])
+                res["query_id"] = qid
+                await self._emit("cache_hit", "Returned cached verified result (0 LLM tokens used)")
+                return res  # type: ignore[return-value]
+
+            initial: DBState = {
+                "query_id": qid,
+                "tenant_id": tenant_id,
+                "question": question,
+                "started_perf": time.perf_counter(),
+                "live_schema": {},
+                "generated_sql": "",
+                "safe_sql": "",
+                "rows": [],
+                "answer": "",
+                "status": "started",
+                "guardrail_reason": "",
+                "attempts": 0,
+            }
+            res = await self.graph.ainvoke(initial)
+            if res.get("status") == "executed":
+                _ANSWER_CACHE[cache_key] = (now, dict(res))
+            return res
+        finally:
+            _cv_query_id.reset(t_qid)
+            _cv_progress.reset(t_prog)

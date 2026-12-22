@@ -4,29 +4,35 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sqlite3
 import time
+import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from typing import Any, Deque, Dict
+from typing import Any, Deque, Dict, Set
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
-from src.audit_db import DBAuditLog
+from src.auth import Principal, require_principal, validate_auth_config
 from src.config import BASE_DIR, settings
 from src.db_graph import RealtimeDBAgent, invalidate_query_cache
 from src.db_setup import init_enterprise_db
-from src.governance import TENANT_POLICIES, get_live_scoped_schema, invalidate_schema_cache
+from src.governance import get_live_scoped_schema, get_policy, invalidate_schema_cache
+
+logger = logging.getLogger(__name__)
 
 init_enterprise_db()
+validate_auth_config()
 
 _agent: RealtimeDBAgent | None = None
+_background_tasks: Set[asyncio.Task[Any]] = set()
 _RATE_WINDOW_SEC = 60.0
 _RATE_MAX_REQ = 20
-_ip_hits: Dict[str, Deque[float]] = defaultdict(deque)
+_principal_hits: Dict[str, Deque[float]] = defaultdict(deque)
 
 
 @asynccontextmanager
@@ -40,7 +46,7 @@ async def lifespan(_app: FastAPI):
             await _agent.close()
 
 
-app = FastAPI(title="YourIT Real-Time Multi-Tenant DB Agent", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="YourIT Real-Time Multi-Tenant DB Agent", version="1.2.0", lifespan=lifespan)
 
 
 def _get_agent() -> RealtimeDBAgent:
@@ -50,9 +56,9 @@ def _get_agent() -> RealtimeDBAgent:
     return _agent
 
 
-def _check_rate_limit(client_ip: str) -> None:
+def _check_rate_limit(subject: str) -> None:
     now = time.monotonic()
-    q = _ip_hits[client_ip]
+    q = _principal_hits[subject]
     while q and (now - q[0]) > _RATE_WINDOW_SEC:
         q.popleft()
     if len(q) >= _RATE_MAX_REQ:
@@ -61,7 +67,7 @@ def _check_rate_limit(client_ip: str) -> None:
 
 
 class ChatRequest(BaseModel):
-    tenant_id: str
+    model_config = ConfigDict(extra="forbid")
     question: str = Field(..., min_length=1, max_length=500)
 
 
@@ -78,32 +84,37 @@ async def home() -> FileResponse:
     return FileResponse(BASE_DIR / "static" / "index.html")
 
 
-@app.get("/api/tenants")
-async def list_tenants() -> JSONResponse:
-    items = []
-    for tid, p in TENANT_POLICIES.items():
-        items.append(
-            {
-                "tenant_id": tid,
-                "display_name": p.display_name,
-                "description": p.description,
-                "live_schema": get_live_scoped_schema(tid),
-                "blocked_tables": sorted(p.blocked_tables),
-                "blocked_columns": sorted(p.blocked_columns),
-                "forced_filters": p.forced_filters,
-            }
-        )
-    return JSONResponse({"tenants": items})
+@app.get("/api/me")
+async def get_me(principal: Principal = Depends(require_principal)) -> JSONResponse:
+    p = get_policy(principal.tenant_id)
+    return JSONResponse(
+        {
+            "subject": principal.subject,
+            "tenant_id": p.tenant_id,
+            "display_name": p.display_name,
+            "description": p.description,
+            "live_schema": get_live_scoped_schema(p.tenant_id),
+            "forced_filters": p.forced_filters,
+            "demo_mode": settings.demo_mode,
+        }
+    )
 
 
 @app.get("/api/audits")
-async def list_audits() -> JSONResponse:
-    return JSONResponse({"audits": _get_agent().audit.list_audits(limit=30)})
+async def list_audits(principal: Principal = Depends(require_principal)) -> JSONResponse:
+    return JSONResponse(
+        {"audits": _get_agent().audit.list_audits(limit=30, tenant_id=principal.tenant_id)}
+    )
 
 
 @app.post("/api/demo/mutate")
-async def demo_mutate(req: MutateRequest) -> JSONResponse:
-    """Live DB mutator to demonstrate real-time updates & schema drift handling."""
+async def demo_mutate(
+    req: MutateRequest, principal: Principal = Depends(require_principal)
+) -> JSONResponse:
+    """Live DB mutator to demonstrate real-time updates & schema drift handling (DEMO_MODE only)."""
+    if not settings.demo_mode:
+        raise HTTPException(status_code=404, detail="Not found")
+    _ = principal
     conn = sqlite3.connect(settings.db_path)
     try:
         if req.action == "update_marina_rooms":
@@ -175,8 +186,11 @@ async def demo_mutate(req: MutateRequest) -> JSONResponse:
 
 
 @app.post("/api/tts")
-async def text_to_speech(req: TTSRequest) -> Response:
+async def text_to_speech(
+    req: TTSRequest, principal: Principal = Depends(require_principal)
+) -> Response:
     """Server-side neural TTS via edge-tts (AgentBharat pattern)."""
+    _ = principal
     import edge_tts
 
     communicate = edge_tts.Communicate(req.text[:800], voice="en-IN-NeerjaNeural")
@@ -188,11 +202,10 @@ async def text_to_speech(req: TTSRequest) -> Response:
 
 
 @app.post("/api/chat/stream")
-async def chat_stream(req: ChatRequest, request: Request) -> EventSourceResponse:
-    if req.tenant_id not in TENANT_POLICIES:
-        raise HTTPException(status_code=400, detail="Invalid tenant_id")
-    client_ip = request.client.host if request.client else "unknown"
-    _check_rate_limit(client_ip)
+async def chat_stream(
+    req: ChatRequest, principal: Principal = Depends(require_principal)
+) -> EventSourceResponse:
+    _check_rate_limit(principal.subject)
 
     queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
 
@@ -202,7 +215,7 @@ async def chat_stream(req: ChatRequest, request: Request) -> EventSourceResponse
     async def worker() -> None:
         try:
             agent = _get_agent()
-            res = await agent.ask(req.tenant_id, req.question, on_progress=on_progress)
+            res = await agent.ask(principal.tenant_id, req.question, on_progress=on_progress)
             await queue.put(
                 {
                     "event": "complete",
@@ -219,12 +232,18 @@ async def chat_stream(req: ChatRequest, request: Request) -> EventSourceResponse
                     ),
                 }
             )
-        except Exception as exc:
-            await queue.put({"event": "error", "data": json.dumps({"error": str(exc)})})
+        except Exception:
+            err_id = uuid.uuid4().hex[:8]
+            logger.exception("Worker error ref=%s tenant=%s", err_id, principal.tenant_id)
+            await queue.put(
+                {"event": "error", "data": json.dumps({"error": f"Internal error. Reference: {err_id}"})}
+            )
         finally:
             await queue.put(None)
 
-    asyncio.create_task(worker())
+    task = asyncio.create_task(worker())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
     async def gen():
         while True:

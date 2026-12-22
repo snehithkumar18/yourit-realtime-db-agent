@@ -42,20 +42,23 @@
       <div class="grid">
         <div>
           <div class="card">
-            <h3 style="margin-top:0">1. Active Tenant &amp; Scope</h3>
-            <select id="tenantSelect" onchange="renderTenantInfo()"></select>
-            <p id="tenantDesc" style="font-size:12px;color:var(--muted);margin:10px 0"></p>
+            <h3 style="margin-top:0">1. Authentication &amp; Scope</h3>
+            <div style="display:flex;gap:8px;margin-bottom:8px">
+              <input id="tokenInput" type="password" placeholder="Paste Bearer token (API key or JWT)..." />
+              <button class="primary" onclick="connectToken()">Connect</button>
+            </div>
+            <div id="authStatus" style="font-size:12px;color:#fca5a5;margin-bottom:6px">Not authenticated.</div>
+            <div id="tenantName" style="font-weight:600;font-size:14px"></div>
+            <p id="tenantDesc" style="font-size:12px;color:var(--muted);margin:6px 0 10px"></p>
             <div style="font-size:12px">
               <strong>Authorized Tables:</strong>
               <div id="allowedTables" style="margin:4px 0 8px"></div>
-              <strong>Blocked Sensitive Tables:</strong>
-              <div id="blockedTables" style="color:#fca5a5;margin:4px 0 8px"></div>
               <strong>Forced Row Filter:</strong>
               <div id="forcedFilters"></div>
             </div>
           </div>
 
-          <div class="card">
+          <div class="card" id="mutatorCard" style="display:none">
             <h3 style="margin-top:0">2. Live DB Mutator (POC Proof)</h3>
             <p style="font-size:12px;color:var(--muted);margin-top:0">Modify the live DB and re-ask to prove real-time &amp; schema-drift handling:</p>
             <button class="sec" onclick="mutate('update_marina_rooms')">Toggle Marina Rooms (18/42)</button>
@@ -129,7 +132,18 @@
   </div>
 
   <script>
-    let tenantsData = [];
+    let bearerToken = '';
+
+    function authHeaders(extra = {}) {
+      const h = {...extra};
+      if (bearerToken) h['Authorization'] = `Bearer ${bearerToken}`;
+      return h;
+    }
+
+    function connectToken() {
+      bearerToken = document.getElementById('tokenInput').value.trim();
+      loadMe();
+    }
 
     function switchPage(p) {
       document.getElementById('pageAgent').classList.toggle('active', p === 'agent');
@@ -139,36 +153,63 @@
       if (p === 'audit') loadAudits();
     }
 
-    async function loadTenants() {
-      const res = await fetch('/api/tenants');
-      const data = await res.json();
-      tenantsData = data.tenants || [];
-      document.getElementById('tenantSelect').innerHTML = tenantsData
-        .map(t => `<option value="${t.tenant_id}">${t.display_name}</option>`).join('');
-      renderTenantInfo();
-    }
-
-    function renderTenantInfo() {
-      const tid = document.getElementById('tenantSelect').value;
-      const t = tenantsData.find(x => x.tenant_id === tid);
-      if (!t) return;
+    async function loadMe() {
+      const statusEl = document.getElementById('authStatus');
+      if (!bearerToken) {
+        statusEl.textContent = 'Enter a Bearer token to connect.';
+        statusEl.style.color = '#fca5a5';
+        return;
+      }
+      const res = await fetch('/api/me', {headers: authHeaders()});
+      if (!res.ok) {
+        statusEl.textContent = `Authentication failed (${res.status}).`;
+        statusEl.style.color = '#fca5a5';
+        return;
+      }
+      const t = await res.json();
+      statusEl.textContent = `Connected as ${t.subject}`;
+      statusEl.style.color = '#86efac';
+      document.getElementById('tenantName').textContent = t.display_name;
       document.getElementById('tenantDesc').textContent = t.description;
-      document.getElementById('allowedTables').innerHTML = Object.entries(t.live_schema)
-        .map(([tbl, cols]) => `<div><code>${tbl}</code> (${cols.join(', ')})</div>`).join('') || '<em>None</em>';
-      document.getElementById('blockedTables').textContent = t.blocked_tables.join(', ');
-      document.getElementById('forcedFilters').innerHTML = `<code>${JSON.stringify(t.forced_filters)}</code>`;
+
+      const tblEl = document.getElementById('allowedTables');
+      tblEl.textContent = '';
+      const entries = Object.entries(t.live_schema || {});
+      if (!entries.length) {
+        const em = document.createElement('em');
+        em.textContent = 'None';
+        tblEl.appendChild(em);
+      } else {
+        for (const [tbl, cols] of entries) {
+          const row = document.createElement('div');
+          const code = document.createElement('code');
+          code.textContent = tbl;
+          row.appendChild(code);
+          row.appendChild(document.createTextNode(` (${cols.join(', ')})`));
+          tblEl.appendChild(row);
+        }
+      }
+
+      const ffEl = document.getElementById('forcedFilters');
+      ffEl.textContent = '';
+      const ffCode = document.createElement('code');
+      ffCode.textContent = JSON.stringify(t.forced_filters || {});
+      ffEl.appendChild(ffCode);
+
+      document.getElementById('mutatorCard').style.display = t.demo_mode ? 'block' : 'none';
     }
 
     function setQ(q) { document.getElementById('qInput').value = q; }
 
     async function mutate(action) {
       const res = await fetch('/api/demo/mutate', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
+        method: 'POST',
+        headers: authHeaders({'Content-Type': 'application/json'}),
         body: JSON.stringify({action})
       });
       const d = await res.json();
       document.getElementById('mutateMsg').textContent = d.message || d.detail;
-      loadTenants();
+      loadMe();
     }
 
     const VOICE_ENABLED = false; // Temporarily disabled; set to true to re-enable voice input & output
@@ -187,19 +228,31 @@
     }
 
     async function askAgent() {
-      const tenant_id = document.getElementById('tenantSelect').value;
       const question = document.getElementById('qInput').value.trim();
       if (!question) return;
+      if (!bearerToken) {
+        document.getElementById('answerBox').textContent = 'Please enter your Bearer token and click Connect first.';
+        return;
+      }
       const btn = document.getElementById('askBtn');
       btn.disabled = true;
-      document.getElementById('traceLogs').innerHTML = '';
+      const traceEl = document.getElementById('traceLogs');
+      traceEl.textContent = '';
       document.getElementById('answerBox').textContent = 'Thinking...';
-      document.getElementById('sqlBox').innerHTML = '';
+      const sqlEl = document.getElementById('sqlBox');
+      sqlEl.textContent = '';
 
       const resp = await fetch('/api/chat/stream', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({tenant_id, question})
+        method: 'POST',
+        headers: authHeaders({'Content-Type': 'application/json'}),
+        body: JSON.stringify({question})
       });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({detail: resp.statusText}));
+        document.getElementById('answerBox').textContent = `Error (${resp.status}): ${err.detail || 'Request failed'}`;
+        btn.disabled = false;
+        return;
+      }
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -218,21 +271,36 @@
           if (!dataStr) continue;
           const d = JSON.parse(dataStr);
           if (ev === 'progress') {
+            const lineDiv = document.createElement('div');
             if (d.stage === 'telemetry' && d.telemetry) {
               const t = d.telemetry;
-              document.getElementById('traceLogs').innerHTML += `<div style="color:#94a3b8">[telemetry:${t.stage}] ${t.provider}:${t.model} | ${(t.duration_ms/1000).toFixed(2)}s | ${t.input_tokens}+${t.output_tokens} tok (${t.tokens_per_sec} tok/s)</div>`;
+              lineDiv.style.color = '#94a3b8';
+              lineDiv.textContent = `[telemetry:${t.stage}] ${t.provider}:${t.model} | ${(t.duration_ms/1000).toFixed(2)}s | ${t.input_tokens}+${t.output_tokens} tok (${t.tokens_per_sec} tok/s)`;
             } else {
-              document.getElementById('traceLogs').innerHTML += `<div>[${d.stage}] ${d.message}</div>`;
+              lineDiv.textContent = `[${d.stage}] ${d.message}`;
             }
+            traceEl.appendChild(lineDiv);
           }
           if (ev === 'complete') {
             document.getElementById('answerBox').textContent = d.answer;
-            document.getElementById('sqlBox').innerHTML = d.safe_sql
-              ? `<strong>Enforced Safe SQL:</strong> <code>${d.safe_sql}</code>`
-              : `<span class="badge err">${d.status}</span> ${d.guardrail_reason}`;
+            sqlEl.textContent = '';
+            if (d.safe_sql) {
+              const strong = document.createElement('strong');
+              strong.textContent = 'Enforced Safe SQL: ';
+              const code = document.createElement('code');
+              code.textContent = d.safe_sql;
+              sqlEl.appendChild(strong);
+              sqlEl.appendChild(code);
+            } else {
+              const span = document.createElement('span');
+              span.className = 'badge err';
+              span.textContent = d.status;
+              sqlEl.appendChild(span);
+              sqlEl.appendChild(document.createTextNode(` ${d.guardrail_reason || ''}`));
+            }
             if (VOICE_ENABLED && document.getElementById('voiceOut').checked) {
               fetch('/api/tts', {
-                method: 'POST', headers: {'Content-Type': 'application/json'},
+                method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
                 body: JSON.stringify({text: d.answer})
               }).then(r => r.blob()).then(b => new Audio(URL.createObjectURL(b)).play())
                 .catch(() => window.speechSynthesis && window.speechSynthesis.speak(new SpeechSynthesisUtterance(d.answer)));
@@ -247,23 +315,61 @@
     }
 
     async function loadAudits() {
-      const res = await fetch('/api/audits');
+      const tbody = document.getElementById('auditBody');
+      tbody.textContent = '';
+      if (!bearerToken) return;
+      const res = await fetch('/api/audits', {headers: authHeaders()});
+      if (!res.ok) return;
       const d = await res.json();
-      document.getElementById('auditBody').innerHTML = (d.audits || []).map(a => `
-        <tr>
-          <td><code>${a.tenant_id}</code></td>
-          <td>${a.question}</td>
-          <td><span class="badge ${a.status === 'executed' ? 'ok' : 'err'}">${a.status}</span></td>
-          <td>${a.row_count}</td>
-          <td>${((a.duration_ms || 0)/1000).toFixed(2)}s</td>
-          <td>${a.total_tokens || 0}</td>
-          <td>${a.gemini_cost_usd != null ? `$${Number(a.gemini_cost_usd).toFixed(5)}` : 'Not used'}</td>
-          <td>${a.groq_cost_usd != null ? `$${Number(a.groq_cost_usd).toFixed(5)}` : 'Not used'}</td>
-          <td><code>${a.safe_sql || a.guardrail_reason}</code></td>
-        </tr>`).join('');
-    }
+      for (const a of (d.audits || [])) {
+        const tr = document.createElement('tr');
 
-    loadTenants();
+        const tdTenant = document.createElement('td');
+        const cTenant = document.createElement('code');
+        cTenant.textContent = a.tenant_id;
+        tdTenant.appendChild(cTenant);
+        tr.appendChild(tdTenant);
+
+        const tdQ = document.createElement('td');
+        tdQ.textContent = a.question;
+        tr.appendChild(tdQ);
+
+        const tdStatus = document.createElement('td');
+        const badge = document.createElement('span');
+        badge.className = `badge ${a.status === 'executed' ? 'ok' : 'err'}`;
+        badge.textContent = a.status;
+        tdStatus.appendChild(badge);
+        tr.appendChild(tdStatus);
+
+        const tdRows = document.createElement('td');
+        tdRows.textContent = String(a.row_count);
+        tr.appendChild(tdRows);
+
+        const tdLat = document.createElement('td');
+        tdLat.textContent = `${((a.duration_ms || 0)/1000).toFixed(2)}s`;
+        tr.appendChild(tdLat);
+
+        const tdTok = document.createElement('td');
+        tdTok.textContent = String(a.total_tokens || 0);
+        tr.appendChild(tdTok);
+
+        const tdGem = document.createElement('td');
+        tdGem.textContent = a.gemini_cost_usd != null ? `$${Number(a.gemini_cost_usd).toFixed(5)}` : 'Not used';
+        tr.appendChild(tdGem);
+
+        const tdGroq = document.createElement('td');
+        tdGroq.textContent = a.groq_cost_usd != null ? `$${Number(a.groq_cost_usd).toFixed(5)}` : 'Not used';
+        tr.appendChild(tdGroq);
+
+        const tdSql = document.createElement('td');
+        const cSql = document.createElement('code');
+        cSql.textContent = a.safe_sql || a.guardrail_reason || '';
+        tdSql.appendChild(cSql);
+        tr.appendChild(tdSql);
+
+        tbody.appendChild(tr);
+      }
+    }
   </script>
 </body>
 </html>

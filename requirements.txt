@@ -10,3 +10,4 @@ langchain-groq>=0.2.0
 sqlglot>=25.0.0
 asyncpg>=0.30.0
 edge-tts>=6.1.0
+PyJWT>=2.9.0

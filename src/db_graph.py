@@ -19,6 +19,7 @@ from src.config import settings
 from src.governance import (
     SENSITIVE_TERMS_GLOBAL,
     TenantPolicy,
+    get_effective_blocked_columns,
     get_live_scoped_schema,
     get_policy,
 )
@@ -232,7 +233,10 @@ class RealtimeDBAgent:
     def _route_after_validate(self, state: DBState) -> str:
         if state["status"] == "validated":
             return "execute"
-        if "Access Denied" in state["guardrail_reason"] or "Security Violation" in state["guardrail_reason"]:
+        if any(
+            marker in state["guardrail_reason"]
+            for marker in ("Access Denied", "Security Violation", "Scope Violation")
+        ):
             return "blocked"
         if state["attempts"] < 2:
             return "retry"
@@ -269,6 +273,12 @@ class RealtimeDBAgent:
                 rows = await _run_pg()
             else:
                 rows = await asyncio.to_thread(_run_ro)
+            # Strip any blocked columns defensively before rows enter state/LLM/cache
+            blocked_cols = get_effective_blocked_columns(get_policy(state["tenant_id"]))
+            rows = [
+                {k: v for k, v in r.items() if k.lower() not in blocked_cols}
+                for r in rows
+            ]
             dt_ms = (time.perf_counter() - t0) * 1000.0
             self.audit.log_telemetry(
                 query_id=state["query_id"],
@@ -279,12 +289,11 @@ class RealtimeDBAgent:
             await self._emit("execute_sql", f"Read-only query returned {len(rows)} rows ({dt_ms:.1f} ms)")
             return {"rows": rows, "status": "executed"}
         except Exception as exc:
-            err_msg = str(exc)
-            logger.warning("SQL execution error (schema drift?): %s", err_msg)
+            logger.warning("SQL execution error (schema drift?): %s", exc)
             return {
                 "rows": [],
                 "status": "exec_error",
-                "guardrail_reason": f"Schema/Execution notice: requested table or column is unavailable in current scope ({err_msg}).",
+                "guardrail_reason": "Schema/Execution notice: requested table or column is unavailable in current scope.",
             }
 
     def _route_after_execute(self, state: DBState) -> str:

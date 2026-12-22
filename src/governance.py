@@ -54,6 +54,22 @@ SENSITIVE_TERMS_GLOBAL: Tuple[str, ...] = (
     "truncate ",
 )
 
+GLOBAL_BLOCKED_COLUMNS: Set[str] = {
+    "full_name",
+    "patient_name",
+    "guest_name",
+    "phone",
+    "mobile",
+    "contact_number",
+    "parent_name",
+    "ssn_or_aadhaar",
+    "aadhaar",
+    "aadhar",
+    "diagnosis",
+    "treatment_plan",
+    "blood_group",
+}
+
 
 TENANT_POLICIES: Dict[str, TenantPolicy] = {
     "chennai_hotels": TenantPolicy(
@@ -92,6 +108,21 @@ TENANT_POLICIES: Dict[str, TenantPolicy] = {
 }
 
 
+def validate_policies() -> None:
+    """Ensure every tenant policy defines non-empty forced_filters."""
+    for tid, p in TENANT_POLICIES.items():
+        if not p.forced_filters:
+            raise RuntimeError(f"TenantPolicy '{tid}' has empty forced_filters (fail-closed violation).")
+
+
+validate_policies()
+
+
+def get_effective_blocked_columns(policy: TenantPolicy) -> Set[str]:
+    """Return the union of global blocked columns and tenant-specific blocked columns."""
+    return GLOBAL_BLOCKED_COLUMNS | {c.lower() for c in policy.blocked_columns}
+
+
 def get_policy(tenant_id: str) -> TenantPolicy:
     if tenant_id not in TENANT_POLICIES:
         raise ValueError(f"Unknown tenant_id: {tenant_id}")
@@ -123,6 +154,8 @@ def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> Dict[s
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             ).fetchall()
         }
+        effective_blocked = get_effective_blocked_columns(policy)
+        required_scope_cols = {k.lower() for k in policy.forced_filters}
         scoped: Dict[str, List[str]] = {}
         for tbl in sorted(tables):
             tlow = tbl.lower()
@@ -133,11 +166,14 @@ def get_live_scoped_schema(tenant_id: str, db_path: str | None = None) -> Dict[s
             )
             if not is_allowed:
                 continue
-            cols = [
+            raw_cols = [
                 row[1]
                 for row in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()
-                if row[1].lower() not in policy.blocked_columns
             ]
+            raw_lower = {c.lower() for c in raw_cols}
+            if not required_scope_cols.issubset(raw_lower):
+                continue
+            cols = [c for c in raw_cols if c.lower() not in effective_blocked]
             if cols:
                 scoped[tbl] = cols
         _SCHEMA_CACHE[cache_key] = (now, {k: list(v) for k, v in scoped.items()})

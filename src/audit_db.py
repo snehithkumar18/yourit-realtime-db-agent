@@ -151,9 +151,15 @@ class DBAuditLog:
                 ),
             )
 
-    def list_audits(self, limit: int = 30) -> List[Dict[str, Any]]:
+    def list_audits(self, limit: int = 30, tenant_id: str | None = None) -> List[Dict[str, Any]]:
         with self._connect() as conn:
-            cur = conn.execute(
-                "SELECT * FROM query_audits ORDER BY created_at DESC LIMIT ?", (limit,)
-            )
+            if tenant_id:
+                cur = conn.execute(
+                    "SELECT * FROM query_audits WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (tenant_id, limit),
+                )
+            else:
+                cur = conn.execute(
+                    "SELECT * FROM query_audits ORDER BY created_at DESC LIMIT ?", (limit,)
+                )
             return [dict(r) for r in cur.fetchall()]

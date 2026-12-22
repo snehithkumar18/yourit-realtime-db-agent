@@ -7,7 +7,26 @@ import sqlglot
 from sqlglot import exp
 
 from src.config import settings
-from src.governance import TenantPolicy
+from src.governance import TenantPolicy, get_effective_blocked_columns
+
+_ALLOWED_FUNCTIONS: Set[str] = {
+    "count",
+    "sum",
+    "avg",
+    "min",
+    "max",
+    "lower",
+    "upper",
+    "round",
+    "coalesce",
+    "strftime",
+    "length",
+    "substr",
+    "trim",
+    "abs",
+    "ifnull",
+    "nullif",
+}
 
 
 def _is_tautology(node: exp.EQ) -> bool:
@@ -54,7 +73,14 @@ def validate_and_rewrite_sql(
         if _is_tautology(eq):
             return False, "", "Security Violation: Tautology predicates (e.g. 1=1) are blocked."
 
-    # 1. Check all referenced tables (including subqueries & JOINs)
+    # Block unapproved anonymous/arbitrary functions (e.g. pg_sleep)
+    for fn in stmt.find_all(exp.Anonymous):
+        fname = (fn.name or "").strip().lower()
+        if fname not in _ALLOWED_FUNCTIONS:
+            return False, "", f"Security Violation: Function '{fname}' is not on the allowlist."
+
+    # 1. Check all referenced tables (including subqueries & JOINs) & verify scope columns
+    required_scope_cols = {k.lower() for k in policy.forced_filters}
     referenced_tables: Set[str] = set()
     for tbl in stmt.find_all(exp.Table):
         tname = (tbl.name or "").strip().lower()
@@ -65,6 +91,10 @@ def validate_and_rewrite_sql(
             return False, "", f"Access Denied: Table '{tname}' is restricted/sensitive."
         if tname not in live_schema:
             return False, "", f"Schema Drift: Table '{tname}' does not exist in the live database or is outside tenant scope."
+        tbl_cols = {c.lower() for c in live_schema.get(tname, [])}
+        if not required_scope_cols.issubset(tbl_cols):
+            missing = sorted(required_scope_cols - tbl_cols)
+            return False, "", f"Scope Violation: Table '{tname}' is missing required tenant scope columns ({', '.join(missing)})."
 
     if not referenced_tables:
         return False, "", "Query must reference at least one authorized table."
@@ -74,10 +104,11 @@ def validate_and_rewrite_sql(
         if not isinstance(star.parent, exp.Count):
             return False, "", "Security Violation: SELECT * is disabled; select explicit non-sensitive columns."
 
-    # 3. Check all referenced columns against blocked_columns
+    # 3. Check all referenced columns against effective blocked columns
+    effective_blocked = get_effective_blocked_columns(policy)
     for col in stmt.find_all(exp.Column):
         cname = (col.name or "").strip().lower()
-        if cname in policy.blocked_columns:
+        if cname in effective_blocked:
             return False, "", f"Access Denied: Column '{cname}' contains sensitive PII/PHI."
 
     # 4. Parenthesize existing WHERE (prevents OR bypass) & inject filters on ALL tables in every SELECT

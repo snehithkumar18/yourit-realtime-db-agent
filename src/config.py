@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Dict
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -13,6 +15,16 @@ if (BASE_DIR / ".env").exists():
     load_dotenv(BASE_DIR / ".env")
 else:
     load_dotenv(BASE_DIR.parent / "sales-outreach-automation-langgraph" / ".env")
+
+
+def _load_api_keys_json() -> Dict[str, str]:
+    raw = os.getenv("API_KEYS_JSON", "").strip()
+    if not raw:
+        return {}
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("API_KEYS_JSON must be a JSON object mapping sha256_hash -> tenant_id.")
+    return {str(k).strip().lower(): str(v).strip() for k, v in data.items()}
 
 
 @dataclass(frozen=True)
@@ -34,6 +46,10 @@ class Settings:
     ).strip()
     max_rows_limit: int = int(os.getenv("MAX_ROWS_LIMIT", "50"))
     sql_timeout_s: float = float(os.getenv("SQL_TIMEOUT_S", "5.0"))
+    api_keys_json: Dict[str, str] = field(default_factory=_load_api_keys_json)
+    jwt_secret: str = os.getenv("JWT_SECRET", "").strip()
+    jwt_audience: str = os.getenv("JWT_AUDIENCE", "yourit-db-agent").strip()
+    demo_mode: bool = os.getenv("DEMO_MODE", "").strip().lower() == "true"
 
 
 settings = Settings()

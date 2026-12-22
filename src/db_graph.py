@@ -1,0 +1,334 @@
+"""6-Node Cyclic LangGraph Real-Time Database Agent with Zero-Trust Guardrails."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sqlite3
+import time
+import uuid
+from typing import Any, Awaitable, Callable, Dict, List, Optional, TypedDict
+
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
+
+from src.audit_db import DBAuditLog
+from src.config import settings
+from src.governance import (
+    SENSITIVE_TERMS_GLOBAL,
+    TenantPolicy,
+    get_live_scoped_schema,
+    get_policy,
+)
+from src.llm_router import MultiLLMRouter
+from src.sql_guard import validate_and_rewrite_sql
+
+logger = logging.getLogger(__name__)
+ProgressHook = Optional[Callable[[Dict[str, Any]], Awaitable[None]]]
+
+
+class IntentDecision(BaseModel):
+    is_allowed: bool = Field(
+        description="False if asking for sensitive PII/PHI, other tenants/cities outside scope, or write/drop SQL"
+    )
+    refusal_reason: str = Field(
+        default="",
+        description="Polite refusal if is_allowed is False",
+    )
+
+
+class SQLGeneration(BaseModel):
+    sql: str = Field(description="Single read-only SELECT SQL query using ONLY allowed tables/columns")
+
+
+class DBState(TypedDict):
+    query_id: str
+    tenant_id: str
+    question: str
+    started_perf: float
+    live_schema: Dict[str, List[str]]
+    generated_sql: str
+    safe_sql: str
+    rows: List[Dict[str, Any]]
+    answer: str
+    status: str
+    guardrail_reason: str
+    attempts: int
+
+
+class RealtimeDBAgent:
+    """Multi-tenant, schema-aware, zero-trust LangGraph SQL agent."""
+
+    def __init__(self, on_progress: ProgressHook = None) -> None:
+        self.audit = DBAuditLog()
+        self._active_query_id = ""
+        self.llm = MultiLLMRouter(on_telemetry=self._on_llm_tel)
+        self.on_progress = on_progress
+        self.graph = self._build_graph()
+
+    async def _on_llm_tel(self, ev: Dict[str, Any]) -> None:
+        if self._active_query_id:
+            self.audit.log_telemetry(
+                query_id=self._active_query_id,
+                stage=ev["stage"],
+                provider=ev["provider"],
+                model=ev["model"],
+                duration_ms=ev["duration_ms"],
+                input_tokens=ev["input_tokens"],
+                output_tokens=ev["output_tokens"],
+                tokens_per_sec=ev["tokens_per_sec"],
+                estimated_cost_usd=ev["estimated_cost_usd"],
+            )
+        if self.on_progress is not None:
+            await self.on_progress({"stage": "telemetry", "telemetry": ev})
+
+    async def _emit(self, stage: str, message: str, extra: Dict[str, Any] | None = None) -> None:
+        payload = {"stage": stage, "message": message}
+        if extra:
+            payload.update(extra)
+        if self.on_progress is not None:
+            await self.on_progress(payload)
+
+    def _build_graph(self):
+        g = StateGraph(DBState)
+        g.add_node("intent_gatekeeper", self._node_intent_gatekeeper)
+        g.add_node("load_metadata", self._node_load_metadata)
+        g.add_node("generate_sql", self._node_generate_sql)
+        g.add_node("validate_sql", self._node_validate_sql)
+        g.add_node("execute_sql", self._node_execute_sql)
+        g.add_node("finalize_answer", self._node_finalize_answer)
+
+        g.set_entry_point("intent_gatekeeper")
+        g.add_conditional_edges(
+            "intent_gatekeeper",
+            lambda s: "blocked" if s["status"] == "blocked" else "ok",
+            {"blocked": "finalize_answer", "ok": "load_metadata"},
+        )
+        g.add_conditional_edges(
+            "load_metadata",
+            lambda s: "empty" if not s["live_schema"] else "ok",
+            {"empty": "finalize_answer", "ok": "generate_sql"},
+        )
+        g.add_edge("generate_sql", "validate_sql")
+        g.add_conditional_edges(
+            "validate_sql",
+            self._route_after_validate,
+            {"execute": "execute_sql", "retry": "generate_sql", "blocked": "finalize_answer"},
+        )
+        g.add_conditional_edges(
+            "execute_sql",
+            self._route_after_execute,
+            {"done": "finalize_answer", "retry": "generate_sql"},
+        )
+        g.add_edge("finalize_answer", END)
+        return g.compile()
+
+    async def _node_intent_gatekeeper(self, state: DBState) -> Dict[str, Any]:
+        policy: TenantPolicy = get_policy(state["tenant_id"])
+        await self._emit("intent_gatekeeper", f"Checking tenant scope & PII rules for '{policy.display_name}'...")
+
+        q_low = state["question"].lower()
+        if any(term in q_low for term in SENSITIVE_TERMS_GLOBAL):
+            reason = "Blocked: Access to sensitive PII/PHI or write operations is strictly prohibited."
+            return {
+                "status": "blocked",
+                "guardrail_reason": reason,
+                "answer": f"I cannot answer that request. {reason}",
+            }
+
+        for kw in policy.restricted_keywords:
+            if kw in q_low:
+                reason = f"Blocked: '{kw}' is outside '{policy.display_name}' authorized scope."
+                return {"status": "blocked", "guardrail_reason": reason, "answer": reason}
+
+        return {"status": "checking"}
+
+    async def _node_load_metadata(self, state: DBState) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        live = get_live_scoped_schema(state["tenant_id"])
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        self.audit.log_telemetry(
+            query_id=state["query_id"],
+            stage="load_metadata",
+            duration_ms=dt_ms,
+            detail=f"Visible tables: {list(live.keys())}",
+        )
+        if not live:
+            reason = "No authorized tables are currently available in the live database."
+            return {
+                "live_schema": {},
+                "status": "out_of_scope",
+                "guardrail_reason": reason,
+                "answer": reason,
+            }
+        await self._emit(
+            "load_metadata",
+            f"Live schema loaded ({len(live)} authorized tables: {', '.join(live.keys())})",
+        )
+        return {"live_schema": live}
+
+    async def _node_generate_sql(self, state: DBState) -> Dict[str, Any]:
+        policy = get_policy(state["tenant_id"])
+        schema_desc = "\n".join(
+            f"- {tbl}({', '.join(cols)})" for tbl, cols in state["live_schema"].items()
+        )
+        system = (
+            "You are an enterprise SQLite SELECT query generator.\n"
+            f"Active Tenant: {policy.display_name} ({policy.description})\n"
+            f"ONLY use these authorized tables and columns:\n{schema_desc}\n\n"
+            "Rules:\n"
+            "1. Generate ONE read-only SELECT query (never SELECT *).\n"
+            "2. Do NOT add a WHERE tenant_id = ... clause — the security layer injects tenant_id automatically.\n"
+            "3. Never reference blocked/missing tables or columns.\n"
+            "4. If the user's question asks about a table/topic NOT in the authorized schema above "
+            "(for example, a dropped table or out-of-scope domain), return an empty string '' — NEVER substitute an unrelated table."
+        )
+        user = f"Question: {state['question']}"
+        if state.get("guardrail_reason") and state["attempts"] > 0:
+            user += f"\nPrevious error to fix: {state['guardrail_reason']}"
+
+        gen = await self.llm.ainvoke_structured(system, user, SQLGeneration, stage="generate_sql")
+        await self._emit("generate_sql", f"Generated candidate SQL: {gen.sql}")
+        return {"generated_sql": gen.sql, "attempts": state["attempts"] + 1}
+
+    async def _node_validate_sql(self, state: DBState) -> Dict[str, Any]:
+        policy = get_policy(state["tenant_id"])
+        is_safe, safe_sql, reason = validate_and_rewrite_sql(
+            state["generated_sql"], policy, state["live_schema"]
+        )
+        self.audit.log_telemetry(
+            query_id=state["query_id"],
+            stage="sql_guard",
+            detail=f"{'PASS' if is_safe else 'BLOCK'}: {reason}",
+        )
+        if is_safe:
+            await self._emit("validate_sql", f"AST Guardrail PASSED -> {safe_sql}")
+            return {"safe_sql": safe_sql, "status": "validated", "guardrail_reason": reason}
+
+        await self._emit("validate_sql", f"AST Guardrail BLOCKED -> {reason}")
+        return {"safe_sql": "", "status": "invalid_sql", "guardrail_reason": reason}
+
+    def _route_after_validate(self, state: DBState) -> str:
+        if state["status"] == "validated":
+            return "execute"
+        if "Access Denied" in state["guardrail_reason"] or "Security Violation" in state["guardrail_reason"]:
+            return "blocked"
+        if state["attempts"] < 2:
+            return "retry"
+        return "blocked"
+
+    async def _node_execute_sql(self, state: DBState) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+
+        async def _run_pg() -> List[Dict[str, Any]]:
+            import asyncpg
+
+            conn = await asyncpg.connect(settings.database_url, timeout=settings.sql_timeout_s)
+            try:
+                async with conn.transaction(readonly=True):
+                    await conn.execute(f"SET LOCAL statement_timeout = {int(settings.sql_timeout_s * 1000)}")
+                    recs = await conn.fetch(state["safe_sql"])
+                    return [dict(r) for r in recs]
+            finally:
+                await conn.close()
+
+        def _run_ro() -> List[Dict[str, Any]]:
+            uri = f"file:{settings.db_path}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=settings.sql_timeout_s)
+            conn.row_factory = sqlite3.Row
+            try:
+                cur = conn.execute(state["safe_sql"])
+                return [dict(r) for r in cur.fetchall()]
+            finally:
+                conn.close()
+
+        try:
+            if settings.database_url.startswith("postgres"):
+                rows = await _run_pg()
+            else:
+                rows = await asyncio.to_thread(_run_ro)
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            self.audit.log_telemetry(
+                query_id=state["query_id"],
+                stage="execute_sql",
+                duration_ms=dt_ms,
+                detail=f"Returned {len(rows)} rows",
+            )
+            await self._emit("execute_sql", f"Read-only query returned {len(rows)} rows ({dt_ms:.1f} ms)")
+            return {"rows": rows, "status": "executed"}
+        except Exception as exc:
+            err_msg = str(exc)
+            logger.warning("SQL execution error (schema drift?): %s", err_msg)
+            return {
+                "rows": [],
+                "status": "exec_error",
+                "guardrail_reason": f"Schema/Execution notice: requested table or column is unavailable in current scope ({err_msg}).",
+            }
+
+    def _route_after_execute(self, state: DBState) -> str:
+        if state["status"] == "executed":
+            return "done"
+        if state["attempts"] < 2:
+            return "retry"
+        return "done"
+
+    async def _node_finalize_answer(self, state: DBState) -> Dict[str, Any]:
+        if state["status"] in ("blocked", "invalid_sql", "out_of_scope", "exec_error"):
+            reason = state.get("guardrail_reason", "")
+            if state["status"] == "blocked":
+                answer = state.get("answer") or f"Blocked: {reason}"
+            elif not (state.get("generated_sql") or "").strip():
+                answer = "I checked the database, and that information is not available in your authorized scope."
+            else:
+                answer = state.get("answer") or (
+                    f"I cannot complete that request from the database: {reason}"
+                )
+        else:
+            rows = state.get("rows", [])
+            if not rows or all(all(v is None for v in r.values()) for r in rows):
+                answer = "I checked the database, and no matching records were found in your authorized scope."
+            else:
+                system = (
+                    "You are a strict enterprise database assistant.\n"
+                    "STRICT ZERO-HALLUCINATION RULES:\n"
+                    "1. Answer in clear, polite plain English (concise sentences or bullet points — NEVER output raw JSON).\n"
+                    "2. Use ONLY the exact values present in 'Live DB Rows' below. NEVER use outside knowledge, NEVER guess, and NEVER invent numbers, dates, or names.\n"
+                    "3. If a requested detail is null or missing in 'Live DB Rows', explicitly state that it is not recorded in the database.\n"
+                    "4. If 'Live DB Rows' do not contain the answer, say: 'I checked the database, and that information is not available in your authorized scope.'"
+                )
+                user = f"Question: {state['question']}\nLive DB Rows:\n{json.dumps(rows, indent=2)}"
+                answer = await self.llm.ainvoke_text(system, user, stage="grounded_answer")
+
+        total_ms = (time.perf_counter() - state["started_perf"]) * 1000.0
+        self.audit.record_query(
+            query_id=state["query_id"],
+            tenant_id=state["tenant_id"],
+            question=state["question"],
+            generated_sql=state.get("generated_sql", ""),
+            safe_sql=state.get("safe_sql", ""),
+            status=state["status"],
+            guardrail_reason=state.get("guardrail_reason", ""),
+            row_count=len(state.get("rows", [])),
+            duration_ms=total_ms,
+        )
+        return {"answer": answer}
+
+    async def ask(self, tenant_id: str, question: str) -> DBState:
+        qid = uuid.uuid4().hex[:10]
+        self._active_query_id = qid
+        initial: DBState = {
+            "query_id": qid,
+            "tenant_id": tenant_id,
+            "question": question,
+            "started_perf": time.perf_counter(),
+            "live_schema": {},
+            "generated_sql": "",
+            "safe_sql": "",
+            "rows": [],
+            "answer": "",
+            "status": "started",
+            "guardrail_reason": "",
+            "attempts": 0,
+        }
+        return await self.graph.ainvoke(initial)

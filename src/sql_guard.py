@@ -1,0 +1,126 @@
+"""Zero-Trust AST SQL Validator & Multi-Tenant Scope Rewriter (powered by sqlglot)."""
+
+from __future__ import annotations
+
+from typing import Dict, List, Set, Tuple
+import sqlglot
+from sqlglot import exp
+
+from src.config import settings
+from src.governance import TenantPolicy
+
+
+def _is_tautology(node: exp.EQ) -> bool:
+    """Detect simple tautologies like 1=1 or 'a'='a'."""
+    left, right = node.this, node.expression
+    if isinstance(left, exp.Literal) and isinstance(right, exp.Literal):
+        return str(left.this) == str(right.this)
+    return False
+
+
+def validate_and_rewrite_sql(
+    raw_sql: str,
+    policy: TenantPolicy,
+    live_schema: Dict[str, List[str]],
+) -> Tuple[bool, str, str]:
+    """
+    Validate SQL via AST and deterministically inject tenant/scope filters + LIMIT.
+    Blocks UNION, tautologies, SELECT *, blocked tables/cols, and enforces scope on ALL joined tables.
+    """
+    sql_text = (raw_sql or "").strip().rstrip(";")
+    if not sql_text:
+        return False, "", "Empty SQL generated."
+    if "--" in sql_text or "/*" in sql_text:
+        return False, "", "Security Violation: SQL comments are not permitted."
+
+    try:
+        statements = sqlglot.parse(sql_text, read="sqlite")
+    except Exception as exc:
+        return False, "", f"SQL syntax error: {exc}"
+
+    if len(statements) != 1 or statements[0] is None:
+        return False, "", "Security Violation: Exactly one SELECT statement is permitted."
+
+    stmt = statements[0]
+    if not isinstance(stmt, exp.Select):
+        return False, "", f"Security Violation: Only SELECT is allowed (got {type(stmt).__name__})."
+
+    # Block UNION / INTERSECT / EXCEPT injection
+    if list(stmt.find_all(exp.Union)) or list(stmt.find_all(exp.Intersect)) or list(stmt.find_all(exp.Except)):
+        return False, "", "Security Violation: Set operations (UNION/INTERSECT/EXCEPT) are blocked."
+
+    # Block literal tautologies (e.g. OR 1=1)
+    for eq in stmt.find_all(exp.EQ):
+        if _is_tautology(eq):
+            return False, "", "Security Violation: Tautology predicates (e.g. 1=1) are blocked."
+
+    # 1. Check all referenced tables (including subqueries & JOINs)
+    referenced_tables: Set[str] = set()
+    for tbl in stmt.find_all(exp.Table):
+        tname = (tbl.name or "").strip().lower()
+        if not tname:
+            continue
+        referenced_tables.add(tname)
+        if tname in policy.blocked_tables:
+            return False, "", f"Access Denied: Table '{tname}' is restricted/sensitive."
+        if tname not in live_schema:
+            return False, "", f"Schema Drift: Table '{tname}' does not exist in the live database or is outside tenant scope."
+
+    if not referenced_tables:
+        return False, "", "Query must reference at least one authorized table."
+
+    # 2. Block SELECT * (allow COUNT(*) only)
+    for star in stmt.find_all(exp.Star):
+        if not isinstance(star.parent, exp.Count):
+            return False, "", "Security Violation: SELECT * is disabled; select explicit non-sensitive columns."
+
+    # 3. Check all referenced columns against blocked_columns
+    for col in stmt.find_all(exp.Column):
+        cname = (col.name or "").strip().lower()
+        if cname in policy.blocked_columns:
+            return False, "", f"Access Denied: Column '{cname}' contains sensitive PII/PHI."
+
+    # 4. Parenthesize existing WHERE (prevents OR bypass) & inject filters on ALL tables in every SELECT
+    forced_keys = {k.lower() for k in policy.forced_filters}
+    for sel in stmt.find_all(exp.Select):
+        sel_tables = [t for t in sel.find_all(exp.Table) if t.name]
+        if not sel_tables:
+            continue
+
+        # Neutralize any LLM-written forced-filter predicates
+        for eq in list(sel.find_all(exp.EQ)):
+            if isinstance(eq.this, exp.Column) and (eq.this.name or "").lower() in forced_keys:
+                if eq.find_ancestor(exp.Where) is not None:
+                    eq.replace(exp.Boolean(this=True))
+
+        # Wrap existing WHERE in parentheses so OR cannot bypass mandatory AND scope filters
+        existing_where = sel.args.get("where")
+        if existing_where is not None and existing_where.this is not None:
+            existing_where.set("this", exp.Paren(this=existing_where.this))
+
+        for tbl in sel_tables:
+            tname = tbl.name.lower()
+            alias = tbl.alias_or_name
+            tbl_cols = {c.lower() for c in live_schema.get(tname, [])}
+            for col_name, col_val in policy.forced_filters.items():
+                if col_name.lower() in tbl_cols:
+                    cond = exp.EQ(
+                        this=exp.Column(this=exp.to_identifier(col_name), table=exp.to_identifier(alias)),
+                        expression=exp.Literal.string(col_val),
+                    )
+                    sel.where(cond, copy=False)
+
+    # 5. Enforce mandatory LIMIT for 20-30L+ row scale protection
+    existing_limit = stmt.args.get("limit")
+    max_lim = settings.max_rows_limit
+    if existing_limit is None:
+        stmt.limit(max_lim, copy=False)
+    else:
+        try:
+            val = int(existing_limit.expression.name)
+            if val > max_lim:
+                stmt.limit(max_lim, copy=False)
+        except Exception:
+            stmt.limit(max_lim, copy=False)
+
+    return True, stmt.sql(dialect="sqlite"), "Validated and scope-locked."

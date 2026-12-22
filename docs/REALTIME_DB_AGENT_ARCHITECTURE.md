@@ -51,15 +51,16 @@ flowchart TD
     end
 
     B2 -- "cache miss" --> B3
+    B4 -- "schema ready" --> B5
+    B6 -- "validated SQL" --> B7
+    B7 -- "sanitized rows" --> B8
+
     B2 -- "cache hit (0 LLM tokens)" --> B8
     B3 -- "blocked" --> B8
-    B4 -- "schema ready" --> B5
     B4 -- "no authorized tables" --> B8
-    B4 <-- "introspect live schema" --> DB
-    B6 -- "validated SQL" --> B7
     B6 -- "scope / PII denied" --> B8
     B7 -- "schema drift retry" --> B5
-    B7 -- "sanitized rows" --> B8
+
     B8 --> OUT(["Verified Plain-English Answer + Safe SQL Returned to User"])
 
     style USER fill:#1d4ed8,stroke:#93c5fd,color:#ffffff,stroke-width:2px

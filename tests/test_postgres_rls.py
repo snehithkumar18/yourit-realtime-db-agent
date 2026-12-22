@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -17,15 +18,18 @@ from src.pg_setup import seed_postgres_rls
 
 ADMIN_DSN = os.getenv("TEST_POSTGRES_ADMIN_URL", "").strip()
 AGENT_DSN = os.getenv("TEST_POSTGRES_AGENT_URL", "").strip()
-
-pytestmark = pytest.mark.skipif(
-    not ADMIN_DSN or not AGENT_DSN,
-    reason="Set TEST_POSTGRES_ADMIN_URL and TEST_POSTGRES_AGENT_URL to run PostgreSQL RLS tests.",
-)
+REQUIRE_PG = os.getenv("CI_REQUIRE_POSTGRES", "").strip() == "1"
 
 
-@pytest.mark.asyncio
-async def test_postgres_rls_column_grants_and_timeout() -> None:
+def test_postgres_rls_column_grants_and_timeout() -> None:
+    if not ADMIN_DSN or not AGENT_DSN:
+        if REQUIRE_PG:
+            pytest.fail("CI_REQUIRE_POSTGRES=1 but TEST_POSTGRES_ADMIN_URL / TEST_POSTGRES_AGENT_URL are unset.")
+        pytest.skip("Set TEST_POSTGRES_ADMIN_URL and TEST_POSTGRES_AGENT_URL to run PostgreSQL RLS tests.")
+    asyncio.run(_run_pg_rls_suite())
+
+
+async def _run_pg_rls_suite() -> None:
     await seed_postgres_rls(ADMIN_DSN, agent_password="agent_ro_pass")
 
     # 1. Superuser startup check must fail; agent_ro startup check must succeed

@@ -29,11 +29,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt pytest
+      - run: pip install -r requirements.txt pytest pytest-asyncio
       - name: Check schema documentation drift
         run: python scripts/generate_schema_doc.py --check
-      - name: Run unit, auth, and PostgreSQL RLS tests
+      - name: Run unit, auth, and PostgreSQL RLS tests (fail on any skip)
         env:
+          CI_REQUIRE_POSTGRES: "1"
           TEST_POSTGRES_ADMIN_URL: postgresql://postgres:postgres_password@127.0.0.1:5432/yourit_enterprise
           TEST_POSTGRES_AGENT_URL: postgresql://agent_ro:agent_ro_pass@127.0.0.1:5432/yourit_enterprise
-        run: python -m pytest -v
+        run: |
+          python -m pytest -v | tee pytest_ci.log
+          if grep -q "SKIPPED" pytest_ci.log; then
+            echo "ERROR: Security tests must not be skipped in CI!"
+            exit 1
+          fi

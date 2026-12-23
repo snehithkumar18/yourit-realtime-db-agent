@@ -252,6 +252,7 @@ class RealtimeDBAgent:
             "   - For ALL text/enum equality or IN (...) filters (`status`, `priority`, `outcome`, `injury_classification`), ALWAYS wrap the column in `LOWER(...)` with lowercase literals (e.g., `LOWER(priority) IN ('high', 'critical')`, `LOWER(status) <> 'completed'`).\n"
             "   - For 'open', 'pending', or 'active' status filters on tasks/CAPAs, use `LOWER(status) <> 'completed'` (or `LOWER(status) IN ('open', 'pending', 'in progress', 'overdue')`), NOT `status = 'Open'`.\n"
             "   - For 'compare ... across sites/departments' questions, ALWAYS JOIN the parent table and SELECT its `name` column along with the metric (using GROUP BY if aggregating).\n"
+            "   - NEVER compare a non-UUID string (like `'2026-PRIV-01'` or `'EMP-102'`) to a `:uuid` column (`id`, `incident_id`, `employee_id`); match `:text` / `:character varying` columns (such as `case_number`, `confidential_case_number`, `employee_code`) instead.\n"
             "5. ONLY if the user's question asks about a table/topic NOT in the authorized schema above, return an empty string '' — "
             "NEVER substitute an unrelated table or approximate a missing metric when the needed table is absent from the schema above."
         )
@@ -420,6 +421,23 @@ class RealtimeDBAgent:
             rows = state.get("rows", [])
             if not rows or all(all(v is None for v in r.values()) for r in rows):
                 answer = "I checked the database, and no matching records were found in your authorized scope."
+            elif len(rows) == 1 and len(rows[0]) == 1 and (
+                isinstance(next(iter(rows[0].values())), (int, float))
+                or str(next(iter(rows[0].values()))).replace(".", "", 1).isdigit()
+            ):
+                k, v = next(iter(rows[0].items()))
+                label = k.replace("_", " ").strip().capitalize()
+                if any(tok in k.lower() for tok in ("budget", "usd", "cost", "amount", "revenue")):
+                    val_str = f"${float(v):,.2f}"
+                else:
+                    val_str = str(v)
+                answer = f"{label}: {val_str}."
+                self.audit.log_telemetry(
+                    query_id=state["query_id"],
+                    stage="deterministic_answer",
+                    duration_ms=0.1,
+                    detail="Formatted 1-row scalar result directly",
+                )
             else:
                 policy = get_policy(state["tenant_id"])
                 system = (

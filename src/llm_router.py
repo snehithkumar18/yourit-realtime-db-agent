@@ -99,7 +99,7 @@ class MultiLLMRouter:
     def __init__(self, on_telemetry: TelemetryHook = None) -> None:
         self.on_telemetry = on_telemetry
         self._local = (
-            _LocalOpenAICompatLLM(settings.local_llm_base_url, settings.local_llm_model)
+            _LocalOpenAICompatLLM(settings.local_llm_base_url, settings.local_llm_model, timeout_s=120.0)
             if settings.local_llm_enabled
             else None
         )
@@ -133,7 +133,7 @@ class MultiLLMRouter:
     def _providers(self):
         if settings.local_llm_enabled:
             local_llm = self._local or _LocalOpenAICompatLLM(
-                settings.local_llm_base_url, settings.local_llm_model
+                settings.local_llm_base_url, settings.local_llm_model, timeout_s=120.0
             )
             return [(f"local:{settings.local_llm_model}", local_llm)]
         now = time.monotonic()
@@ -188,43 +188,44 @@ class MultiLLMRouter:
         messages = [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
         fields_hint = ", ".join(f'"{k}"' for k in schema.model_fields)
         for name, llm in self._providers():
-            t0 = time.perf_counter()
-            try:
-                structured = llm.with_structured_output(schema, include_raw=True)
-                bundle = await structured.ainvoke(messages)
-                dt_ms = (time.perf_counter() - t0) * 1000.0
-                raw_msg = bundle.get("raw") if isinstance(bundle, dict) else None
-                parsed = bundle.get("parsed") if isinstance(bundle, dict) else bundle
-                if parsed is None:
-                    raise ValueError("Structured output returned None")
-                out_obj = parsed if isinstance(parsed, schema) else schema.model_validate(parsed)
-                in_t, out_t = _extract_tokens(raw_msg, prompt_chars, len(out_obj.model_dump_json()))
-                await self._record(stage, name, dt_ms, in_t, out_t)
-                return out_obj
-            except Exception as exc:
-                logger.warning("Structured call failed on %s: %s; trying JSON fallback", name, exc)
-                t1 = time.perf_counter()
+            if not isinstance(llm, _LocalOpenAICompatLLM):
+                t0 = time.perf_counter()
                 try:
-                    raw_msg = await llm.ainvoke(
-                        [
-                            SystemMessage(
-                                content=(
-                                    f"{system_prompt}\n\n"
-                                    f"Return ONLY a valid JSON object with keys ({fields_hint}), no markdown and no schema."
-                                )
-                            ),
-                            HumanMessage(content=user_prompt),
-                        ]
-                    )
-                    dt_ms = (time.perf_counter() - t1) * 1000.0
-                    content = raw_msg.content if isinstance(raw_msg.content, str) else str(raw_msg.content)
-                    out_obj = schema.model_validate_json(self._extract_json(content))
-                    in_t, out_t = _extract_tokens(raw_msg, prompt_chars, len(content))
+                    structured = llm.with_structured_output(schema, include_raw=True)
+                    bundle = await structured.ainvoke(messages)
+                    dt_ms = (time.perf_counter() - t0) * 1000.0
+                    raw_msg = bundle.get("raw") if isinstance(bundle, dict) else None
+                    parsed = bundle.get("parsed") if isinstance(bundle, dict) else bundle
+                    if parsed is None:
+                        raise ValueError("Structured output returned None")
+                    out_obj = parsed if isinstance(parsed, schema) else schema.model_validate(parsed)
+                    in_t, out_t = _extract_tokens(raw_msg, prompt_chars, len(out_obj.model_dump_json()))
                     await self._record(stage, name, dt_ms, in_t, out_t)
                     return out_obj
-                except Exception as json_exc:
-                    self._trip(name, json_exc)
-                    last_err = json_exc
+                except Exception as exc:
+                    logger.warning("Structured call failed on %s: %s; trying JSON fallback", name, exc)
+            t1 = time.perf_counter()
+            try:
+                raw_msg = await llm.ainvoke(
+                    [
+                        SystemMessage(
+                            content=(
+                                f"{system_prompt}\n\n"
+                                f"Return ONLY a valid JSON object with keys ({fields_hint}), no markdown and no schema."
+                            )
+                        ),
+                        HumanMessage(content=user_prompt),
+                    ]
+                )
+                dt_ms = (time.perf_counter() - t1) * 1000.0
+                content = raw_msg.content if isinstance(raw_msg.content, str) else str(raw_msg.content)
+                out_obj = schema.model_validate_json(self._extract_json(content))
+                in_t, out_t = _extract_tokens(raw_msg, prompt_chars, len(content))
+                await self._record(stage, name, dt_ms, in_t, out_t)
+                return out_obj
+            except Exception as json_exc:
+                self._trip(name, json_exc)
+                last_err = json_exc
         raise RuntimeError(f"All LLM providers failed for {schema.__name__}: {last_err}")
 
     async def ainvoke_text(self, system_prompt: str, user_prompt: str, stage: str = "answer") -> str:

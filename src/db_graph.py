@@ -226,18 +226,17 @@ class RealtimeDBAgent:
         dialect_label = "PostgreSQL" if self.db.dialect == "postgres" else "SQLite"
         system = (
             f"You are an enterprise {dialect_label} SELECT query generator.\n"
-            f"Active Tenant: {policy.display_name} ({policy.description})\n"
-            f"ONLY use these authorized tables and columns:\n{schema_desc}\n\n"
+            f"Active Tenant: {policy.display_name}\n"
+            f"ONLY use these authorized tables and exact column names:\n{schema_desc}\n\n"
             "Rules:\n"
-            "1. Generate ONE read-only SELECT query. NEVER use SELECT * — ALWAYS list explicit column names belonging ONLY to the exact table(s) in your FROM/JOIN.\n"
+            "1. Generate ONE read-only SELECT query. NEVER use SELECT * — ALWAYS list explicit column names that exist in the schema above. Use exact table names from the schema (never misspell them). Prefer full table names (`osha_incidents.injury_description`) WITHOUT aliases (`AS o`), OR if you use an alias `FROM tbl AS t`, use ONLY `t.col` (never `tbl.col`).\n"
             "2. Do NOT add a WHERE tenant_id = ... clause — the security layer injects tenant_id automatically.\n"
-            "3. Never reference blocked/missing tables or columns, and always JOIN parent tables (via *_id foreign keys) when filtering by attributes like city or site_code that live on the parent table.\n"
-            "4. Table selection & case-insensitive filter rule: for questions about departments, floors, or available doctors/head doctors "
-            "(without mentioning appointments, dates, or booking status), ALWAYS query 'departments' (dept_name, head_doctor, floor), "
-            "NOT 'appointments'. For hotel room counts or rates, ALWAYS query 'hotels', NOT 'hotel_bookings'. "
-            "For text filters like status (e.g., CONFIRMED, SCHEDULED), ALWAYS use case-insensitive matching such as LOWER(status) = 'confirmed'. "
-            "For site/facility/city names (e.g., 'Dallas Hub', 'Austin Plant'), use partial case-insensitive matching "
-            "(ILIKE '%Dallas Hub%' in PostgreSQL or LIKE '%Dallas Hub%' in SQLite) because names may include prefixes like 'Apex Logistics - Dallas Hub'.\n"
+            "3. Never reference blocked/missing tables or columns, and always JOIN parent tables (via *_id foreign keys, e.g., JOIN establishments e ON t.establishment_id = e.id) when filtering or grouping by site/facility/city/department.\n"
+            "4. Filter & comparison rules:\n"
+            "   - For natural-language site/facility/city/department names (e.g., 'Austin plant', 'Austin', 'Dallas Hub', 'Chennai'), filter on the parent table's `name` or `city` using partial case-insensitive matching (`ILIKE '%Austin%'` in PostgreSQL / `LIKE '%Austin%'` in SQLite). NEVER match `site_code` or `*_code` unless the user explicitly gives a code like `PLT-AUSTIN` or `EMP-102`.\n"
+            "   - For ALL text/enum equality or IN (...) filters (`status`, `priority`, `outcome`, `injury_classification`), ALWAYS wrap the column in `LOWER(...)` with lowercase literals (e.g., `LOWER(priority) IN ('high', 'critical')`, `LOWER(status) <> 'completed'`).\n"
+            "   - For 'open', 'pending', or 'active' status filters on tasks/CAPAs, use `LOWER(status) <> 'completed'` (or `LOWER(status) IN ('open', 'pending', 'in progress', 'overdue')`), NOT `status = 'Open'`.\n"
+            "   - For 'compare ... across sites/departments' questions, ALWAYS JOIN the parent table and SELECT its `name` column along with the metric (using GROUP BY if aggregating).\n"
             "5. ONLY if the user's question asks about a table/topic NOT in the authorized schema above, return an empty string '' — "
             "NEVER substitute an unrelated table or approximate a missing metric when the needed table is absent from the schema above."
         )
@@ -281,10 +280,13 @@ class RealtimeDBAgent:
             return "execute"
         if not (state.get("generated_sql") or "").strip():
             return "blocked"
+        reason = state["guardrail_reason"]
         if any(
-            marker in state["guardrail_reason"]
-            for marker in ("Access Denied", "Security Violation", "Scope Violation")
+            marker in reason
+            for marker in ("Security Violation", "Scope Violation", "strictly prohibited", "globally blocked")
         ):
+            return "blocked"
+        if "Access Denied" in reason and "not on the approved column allowlist" not in reason:
             return "blocked"
         if state["attempts"] < 2:
             return "retry"
@@ -310,13 +312,33 @@ class RealtimeDBAgent:
                 detail=f"Returned {len(rows)} rows",
             )
             await self._emit("execute_sql", f"Read-only query returned {len(rows)} rows ({dt_ms:.1f} ms)")
+            if (
+                state["attempts"] < 2
+                and (not rows or all(all(v is None for v in r.values()) for r in rows))
+                and "WHERE" in state["safe_sql"].upper()
+            ):
+                return {
+                    "rows": rows,
+                    "status": "retry_empty",
+                    "guardrail_reason": (
+                        f"Previous SQL ({state['safe_sql']}) returned 0 rows or NULL. "
+                        "Broaden string filters using ILIKE '%keyword%' (or LIKE) on `name` or `city` columns "
+                        "instead of exact '=' or `*_code` columns, and for open/active items use LOWER(status) <> 'completed'."
+                    ),
+                }
             return {"rows": rows, "status": "executed"}
         except Exception as exc:
             logger.warning("SQL execution error (timeout or schema drift): %s", exc)
+            err_hint = (
+                f"PostgreSQL execution error on `{state['safe_sql']}`: {str(exc)[:180]}. "
+                "Fix the table name or alias (if you used `FROM tbl AS t`, reference `t.col`, NOT `tbl.col`)."
+                if state["attempts"] < 2
+                else "Schema/Execution notice: requested table or column is unavailable in current scope."
+            )
             return {
                 "rows": [],
                 "status": "exec_error",
-                "guardrail_reason": "Schema/Execution notice: requested table or column is unavailable in current scope.",
+                "guardrail_reason": err_hint,
             }
 
     def _route_after_execute(self, state: DBState) -> str:
@@ -392,7 +414,7 @@ class RealtimeDBAgent:
                     "1. Answer in clear, polite plain English (concise sentences or bullet points — NEVER output raw JSON).\n"
                     "2. Use ONLY the exact values present in 'Live DB Rows' below. NEVER use outside knowledge, NEVER guess, and NEVER invent numbers, dates, or names.\n"
                     "3. If a requested detail is null or missing in 'Live DB Rows', explicitly state that it is not recorded in the database.\n"
-                    "4. If 'Live DB Rows' do not contain the answer, say: 'I checked the database, and that information is not available in your authorized scope.'"
+                    "4. ALWAYS state the exact values, counts, or rows from 'Live DB Rows' directly (including 0 if a count is 0), and do not duplicate rows."
                 )
                 if "full_name" in policy.exempt_global_blocked:
                     redacted_q = state["question"]

@@ -117,6 +117,8 @@ def validate_and_rewrite_sql(
 
     for col in stmt.find_all(exp.Column):
         cname = (col.name or "").strip().lower()
+        if col.db:
+            return False, "", f"Invalid SQL qualifier: 3-part column '{col.sql()}' is not allowed; use 'alias.{cname}' or '{cname}'."
         if cname in effective_blocked:
             return False, "", f"Access Denied: Column '{cname}' contains sensitive PII/PHI."
         if cname not in allowed_cols_union:

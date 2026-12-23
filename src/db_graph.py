@@ -177,6 +177,8 @@ class RealtimeDBAgent:
             t_clean = term.strip()
             if t_clean == "ssn" and "ssn_encrypted_or_raw" in policy.masked_columns:
                 continue
+            if t_clean == "treatment" and "er_treatment" in policy.approved_columns.get("osha_incidents", set()):
+                continue
             if re.search(rf"(?<!\w){re.escape(t_clean)}(?!\w)", q_low):
                 reason = "Blocked: Access to sensitive PII/PHI or write operations is strictly prohibited."
                 return {
@@ -233,11 +235,16 @@ class RealtimeDBAgent:
             "4. Table selection & case-insensitive filter rule: for questions about departments, floors, or available doctors/head doctors "
             "(without mentioning appointments, dates, or booking status), ALWAYS query 'departments' (dept_name, head_doctor, floor), "
             "NOT 'appointments'. For hotel room counts or rates, ALWAYS query 'hotels', NOT 'hotel_bookings'. "
-            "For text filters like status (e.g., CONFIRMED, SCHEDULED), ALWAYS use case-insensitive matching such as LOWER(status) = 'confirmed'.\n"
+            "For text filters like status (e.g., CONFIRMED, SCHEDULED), ALWAYS use case-insensitive matching such as LOWER(status) = 'confirmed'. "
+            "For site/facility/city names (e.g., 'Dallas Hub', 'Austin Plant'), use partial case-insensitive matching "
+            "(ILIKE '%Dallas Hub%' in PostgreSQL or LIKE '%Dallas Hub%' in SQLite) because names may include prefixes like 'Apex Logistics - Dallas Hub'.\n"
             "5. ONLY if the user's question asks about a table/topic NOT in the authorized schema above, return an empty string '' — "
             "NEVER substitute an unrelated table or approximate a missing metric when the needed table is absent from the schema above."
         )
-        redacted_q, redact_count = await self.redactor.aredact(state["tenant_id"], state["question"])
+        if "full_name" in policy.exempt_global_blocked:
+            redacted_q, redact_count = state["question"], 0
+        else:
+            redacted_q, redact_count = await self.redactor.aredact(state["tenant_id"], state["question"])
         if redact_count:
             self.audit.log_telemetry(
                 query_id=state["query_id"],
@@ -387,7 +394,10 @@ class RealtimeDBAgent:
                     "3. If a requested detail is null or missing in 'Live DB Rows', explicitly state that it is not recorded in the database.\n"
                     "4. If 'Live DB Rows' do not contain the answer, say: 'I checked the database, and that information is not available in your authorized scope.'"
                 )
-                redacted_q, _ = await self.redactor.aredact(state["tenant_id"], state["question"])
+                if "full_name" in policy.exempt_global_blocked:
+                    redacted_q = state["question"]
+                else:
+                    redacted_q, _ = await self.redactor.aredact(state["tenant_id"], state["question"])
                 user = f"Question: {redacted_q}\nLive DB Rows:\n{json.dumps(rows, separators=(',', ':'))}"
                 raw_answer = await self.llm.ainvoke_text(system, user, stage="grounded_answer")
                 answer, used_fallback = verify_and_ground_answer(raw_answer, rows, redacted_q)

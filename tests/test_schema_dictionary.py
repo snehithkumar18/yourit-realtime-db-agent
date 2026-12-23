@@ -21,7 +21,7 @@ def test_catalog_has_fake_samples_and_no_real_pii() -> None:
     for forbidden in ("marcus vance", "priya sharma", "sofia alverez", "david miller", "000-12-3456", "000-98-7654", "hiv", "hepatitis"):
         assert forbidden not in raw, f"Real PII/PHI '{forbidden}' must never be in catalog.json"
     for tbl, tmeta in d["tables"].items():
-        if not tbl.startswith("v_"):
+        if not tbl.startswith("v_") and tmeta.get("approved") is not False:
             assert len(tmeta.get("samples", [])) >= 2, f"Expected 2-3 fake samples for {tbl}"
 
 

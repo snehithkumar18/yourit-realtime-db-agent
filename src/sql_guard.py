@@ -124,6 +124,26 @@ def validate_and_rewrite_sql(
         if cname not in allowed_cols_union:
             return False, "", f"Access Denied: Column '{cname}' is not on the approved column allowlist."
 
+    for sel in stmt.find_all(exp.Select):
+        sel_tables = [t for t in sel.find_all(exp.Table) if t.name]
+        if not sel_tables:
+            continue
+        alias_map = {t.alias_or_name.lower(): t.name.lower() for t in sel_tables}
+        for col in sel.find_all(exp.Column):
+            if col.find_ancestor(exp.Select) is not sel:
+                continue
+            ctbl = (col.table or "").strip().lower()
+            cname = (col.name or "").strip().lower()
+            if ctbl and ctbl in alias_map:
+                real_tbl = alias_map[ctbl]
+                real_cols = {c.lower() for c in live_schema.get(real_tbl, [])}
+                if cname not in real_cols:
+                    return (
+                        False,
+                        "",
+                        f"Invalid column reference: '{col.table}.{cname}' does not exist on table '{real_tbl}'.",
+                    )
+
     # 4. Parenthesize existing WHERE (prevents OR bypass) & inject filters on ALL tables in every SELECT
     forced_keys = {k.lower() for k in policy.forced_filters}
     for sel in stmt.find_all(exp.Select):

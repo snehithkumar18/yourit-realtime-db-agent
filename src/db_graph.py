@@ -246,7 +246,7 @@ class RealtimeDBAgent:
             "Rules:\n"
             "1. Generate ONE read-only SELECT query. NEVER use SELECT * — ALWAYS list explicit column names that exist in the schema above. Use exact table names from the schema (never misspell them). Prefer full table names (`osha_incidents.injury_description`) WITHOUT aliases (`AS o`), OR if you use an alias `FROM tbl AS t`, use ONLY `t.col` (never `tbl.col`).\n"
             "2. Do NOT add a WHERE tenant_id = ... clause — the security layer injects tenant_id automatically.\n"
-            "3. Never reference blocked/missing tables or columns, and always JOIN parent tables (via *_id foreign keys, e.g., JOIN establishments e ON t.establishment_id = e.id) when filtering or grouping by site/facility/city/department.\n"
+            "3. Only JOIN another table when you need a column that does NOT exist on your primary table (do NOT add unnecessary JOINs). When joining, use the exact Foreign Keys listed above.\n"
             "4. Filter & comparison rules:\n"
             "   - For natural-language site/facility/city/department names (e.g., 'Austin plant', 'Austin', 'Dallas Hub', 'Chennai'), filter on the parent table's `name` or `city` using partial case-insensitive matching (`ILIKE '%Austin%'` in PostgreSQL / `LIKE '%Austin%'` in SQLite). NEVER match `site_code` or `*_code` unless the user explicitly gives a code like `PLT-AUSTIN` or `EMP-102`.\n"
             "   - For ALL text/enum equality or IN (...) filters (`status`, `priority`, `outcome`, `injury_classification`), ALWAYS wrap the column in `LOWER(...)` with lowercase literals (e.g., `LOWER(priority) IN ('high', 'critical')`, `LOWER(status) <> 'completed'`).\n"

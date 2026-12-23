@@ -138,10 +138,12 @@ def validate_and_rewrite_sql(
                 real_tbl = alias_map[ctbl]
                 real_cols = {c.lower() for c in live_schema.get(real_tbl, [])}
                 if cname not in real_cols:
+                    owners = [t for t, cols in live_schema.items() if cname in {c.lower() for c in cols}]
+                    hint = f" Use '{owners[0]}.{cname}' instead." if owners else ""
                     return (
                         False,
                         "",
-                        f"Invalid column reference: '{col.table}.{cname}' does not exist on table '{real_tbl}'.",
+                        f"Invalid column reference: '{col.table}.{cname}' does not exist on table '{real_tbl}'.{hint}",
                     )
 
     # 4. Parenthesize existing WHERE (prevents OR bypass) & inject filters on ALL tables in every SELECT

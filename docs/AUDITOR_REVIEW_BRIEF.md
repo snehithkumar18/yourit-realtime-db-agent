@@ -14,7 +14,7 @@
 ---
 
 ## 2. Current Implementation Summary (Included in This ZIP)
-- **Database Adapter (`src/db_adapter.py`):** `PostgresAdapter` (`asyncpg` read-only transactions, non-superuser/non-BYPASSRLS `startup_check()`) + `SQLiteAdapter` (local tests). Dynamic `introspect()` + `introspect_context()` (column types, foreign keys, safe non-PII enum hints, 5s TTL cache).
+- **Database Adapter (`src/db_adapter.py`):** `PostgresAdapter` (`asyncpg` read-only transactions, non-superuser/non-BYPASSRLS `startup_check()`, `app.tenant_id` / `app.establishment_id`, `SET LOCAL ROLE`). Dynamic `introspect()` + `introspect_context()` (column types, foreign keys, safe non-PII enum hints, 5s TTL cache).
 - **6-Node LangGraph Pipeline (`src/db_graph.py`):**
   1. `intent_gatekeeper` — Blocks PII/PHI keywords, raw SQL, and out-of-scope topics pre-LLM.
   2. `load_metadata` — Live scoped schema + types + FK + enum introspection.

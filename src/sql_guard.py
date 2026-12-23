@@ -93,9 +93,20 @@ def validate_and_rewrite_sql(
         if tname not in live_schema:
             return False, "", f"Schema Drift: Table '{tname}' does not exist in the live database or is outside tenant scope."
         tbl_cols = {c.lower() for c in live_schema.get(tname, [])}
-        if not required_scope_cols.issubset(tbl_cols):
-            missing = sorted(required_scope_cols - tbl_cols)
+        non_site_req = required_scope_cols - {"establishment_id", "site_code"}
+        if not non_site_req.issubset(tbl_cols):
+            missing = sorted(non_site_req - tbl_cols)
             return False, "", f"Scope Violation: Table '{tname}' is missing required tenant scope columns ({', '.join(missing)})."
+        if "establishment_id" in required_scope_cols or "site_code" in required_scope_cols:
+            has_site_scope = (
+                "establishment_id" in tbl_cols
+                or "site_code" in tbl_cols
+                or (tname == "establishments" and "id" in tbl_cols)
+                or (tname in ("corrective_actions", "privacy_case_registry") and "incident_id" in tbl_cols)
+                or (tname == "safety_training_records" and "employee_id" in tbl_cols)
+            )
+            if not has_site_scope:
+                return False, "", f"Scope Violation: Table '{tname}' cannot be scoped to the active site."
 
     if not referenced_tables:
         return False, "", "Query must reference at least one authorized table."

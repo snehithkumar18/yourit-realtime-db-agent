@@ -40,3 +40,10 @@
 3. **What We Want Feedback On:**
    - Any security/guardrail bypasses in `src/sql_guard.py`, `src/governance.py`, or `src/pii_redactor.py`.
    - Whether any additional tests or acceptance checks should be added before the demo with Naveen and the post-demo GPU VM deployment.
+
+---
+
+## 5. Post-Audit Hardening Completed (`04c8bdd`)
+- **Auditor Fixes 1–5 Completed:** Source-column masking/redaction (`extract_result_source_columns`), SQL function blocking on sensitive columns, removed employee PII from `osha_manager`, scoped `osha_hr_admin` to `employees` (masked SSN) + `privacy_case_registry`, created `supabase_rls_hardening.sql` (`security_invoker = true`, `anon`/`authenticated` revoked, per-token `db_role` `SET LOCAL ROLE`), kept `DB_CONSOLE_ENABLED=false`, and removed `reference_repo/`.
+- **Orthogonal Site × Role Separation Added:** 6 site-scoped keys (`austin_*`, `dallas_*`) via `inherits` in `config/policies.json`, automatic `establishment_id`/`site_code`/child-subquery SQL injection in `sql_guard.py`, and `app.establishment_id` RLS support.
+- **Updated Test Status:** `49 passed, 2 skipped` in `pytest`, plus full live E2E verification across Austin, Dallas, and Company-Wide keys saved in the Web UI Audit Log.

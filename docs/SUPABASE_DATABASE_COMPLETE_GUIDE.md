@@ -107,3 +107,11 @@ flowchart TD
 | **Standard User** (`osha_standard_user`) | `establishments`, `osha_300a_summaries`, `osha_incidents`, `corrective_actions`, `chemical_inventory`, `site_inspections`, `safety_training_records`, `v_osha_300_public`, `v_corrective_actions_public` | `employees`, `privacy_case_registry`, `employee_compensation_payroll`, `employee_medical_records`, `witness_statements`, `budget_annual_usd`; free-text `injury_description` is PII-redacted (`[REDACTED_NAME]`, `[REDACTED_PHONE]`) |
 | **Manager** (`osha_manager`) | Everything Standard User sees **+** `departments.budget_annual_usd` | All employee PII, payroll, medical records, `privacy_case_registry`, and write/delete SQL |
 | **HR Admin** (`osha_hr_admin`) | Operational tables **+** `employees`, `v_employees_hr_masked`, `privacy_case_registry` | Raw SSNs are always masked (`***-**-XXXX`); payroll, medical records, and write/delete SQL remain blocked |
+
+---
+
+## 6. Site-Level + Role-Level Isolation & Key Provisioning (`04c8bdd`)
+- **Orthogonal Site × Role Policies:** `austin_standard_user`, `austin_manager`, `austin_hr_admin`, `dallas_standard_user`, `dallas_manager`, `dallas_hr_admin` inherit cleanly from the 3 base role policies in `config/policies.json` (`inherits`), adding `establishment_id` / `site_code` forced filters + cross-site `restricted_keywords`.
+- **Child Table & View Scoping:** `sql_guard.py` injects `IN (SELECT id FROM osha_incidents WHERE establishment_id = ...)` on `corrective_actions` / `privacy_case_registry`, `IN (SELECT id FROM employees ...)` on `safety_training_records`, and `site_code` on views.
+- **API Keys (`src/auth.py`):** Hashed with `SHA-256` (`API_KEYS_JSON` in `.env`) and verified via `hmac.compare_digest` (production keys generated with `secrets.token_urlsafe(32)` or HS256 JWTs).
+- **Verified (`pytest`):** `49 passed, 2 skipped` (`tests/test_site_and_role_isolation.py` + `tests/test_auditor_fixes.py`).

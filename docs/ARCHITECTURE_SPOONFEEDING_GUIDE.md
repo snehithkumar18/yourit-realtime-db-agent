@@ -89,3 +89,23 @@ When someone adds, updates, or deletes a row (or adds a new table/column) in **S
 2. **Live Schema Refresh (`5s` TTL Cache):** Block 4 (`load_metadata`) checks `information_schema` directly from Supabase (`_SCHEMA_TTL_SECONDS = 5.0`). So any new table, column, or status value appears within **5 seconds** (or immediately if `invalidate_query_cache()` is called).
 3. **Short Answer Cache (`15s` TTL, 500-Entry LRU):** Only identical repeated questions are cached for **15 seconds** (`_ANSWER_TTL_SECONDS = 15.0`) to protect the database from duplicate spam clicks. After 15 seconds, the next question re-queries live Supabase rows.
 4. **Live Read-Only Execution (`execute_sql`):** Every non-cached query opens a fresh `READ ONLY` transaction on Supabase with a `5s` timeout (`statement_timeout`) and `LIMIT 50`, returning the exact current rows at that moment.
+
+---
+
+## 7. Site-Level + Role-Level Separation & How API Keys Are Made
+
+### A. Orthogonal Site × Role Access Matrix (9 Keys)
+We separate access cleanly on **two dimensions** (`Role` × `Site`) using `inherits` in `config/policies.json` (zero policy duplication):
+
+| Site Scope | Standard User | Manager | HR Admin |
+|---|---|---|---|
+| **Austin Plant (`PLT-AUSTIN`)** | `demo-austin-standard-key` | `demo-austin-manager-key` | `demo-austin-hr-admin-key` |
+| **Dallas Hub (`WH-DALLAS`)** | `demo-dallas-standard-key` | `demo-dallas-manager-key` | `demo-dallas-hr-admin-key` |
+| **Company-Wide (Both Sites)** | `demo-osha-standard-key` | `demo-osha-manager-key` | `demo-osha-hr-admin-key` |
+
+- **How Site Isolation Works:** For Austin/Dallas keys, `sql_guard.py` automatically injects `establishment_id = '<site-uuid>'` (or `id = '<site-uuid>'` on `establishments`, `site_code = 'PLT-AUSTIN'` / `'WH-DALLAS'` on views, and `IN (SELECT ...)` on child tables like `corrective_actions` and `privacy_case_registry`), while `restricted_keywords` blocks cross-site queries (`"dallas"` for Austin keys; `"austin"` for Dallas keys) and `PostgresAdapter` passes `app.establishment_id` for PostgreSQL RLS.
+
+### B. How the API Keys Are Made & Verified (`src/auth.py`)
+1. **Token Creation:** Demo keys use readable strings (`demo-austin-standard-key`); production keys use `secrets.token_urlsafe(32)` (256-bit random tokens).
+2. **One-Way `SHA-256` Hashing:** Plain-text keys are **never** stored on the server. Each key is hashed with `hashlib.sha256` into a 64-char hex digest and mapped in `.env` (`API_KEYS_JSON`) to its exact Site + Role policy (`{"<sha256_hex>": "austin_standard_user"}`).
+3. **Constant-Time Verification:** On every request (`Authorization: Bearer <key>`), `src/auth.py` hashes the incoming token with `SHA-256` and compares it using `hmac.compare_digest` (prevents timing attacks). Also supports **HS256 JWT** tokens and `database/api_keys.json` revocation.

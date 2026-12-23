@@ -208,31 +208,44 @@ class PIIRedactor:
             return f"***-**-{last4}"
         return "***"
 
-    def redact_rows(self, policy: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Apply policy masked_columns and redacted_columns to DB rows."""
+    def redact_rows(
+        self,
+        policy: Any,
+        rows: list[dict[str, Any]],
+        source_map: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Apply policy masked_columns and redacted_columns by SOURCE column (not result alias)."""
         if not rows or (not policy.masked_columns and not policy.redacted_columns):
             return rows
         if policy.redacted_columns:
             self.refresh_if_needed(policy.tenant_id)
+        src_lookup = {k.lower(): v.lower() for k, v in (source_map or {}).items()}
         cleaned: list[dict[str, Any]] = []
         for r in rows:
             nr = dict(r)
             for k, v in list(nr.items()):
                 kl = k.lower()
-                if kl in policy.masked_columns:
-                    nr[k] = self._mask_value(policy.masked_columns[kl], v)
-                elif kl in policy.redacted_columns and isinstance(v, str):
+                src_col = src_lookup.get(kl, kl)
+                if src_col in policy.masked_columns or kl in policy.masked_columns:
+                    mode = policy.masked_columns.get(src_col) or policy.masked_columns.get(kl)
+                    nr[k] = self._mask_value(mode, v)
+                elif (src_col in policy.redacted_columns or kl in policy.redacted_columns) and isinstance(v, str):
                     nr[k] = self._apply_output_redaction(policy.tenant_id, v)
             cleaned.append(nr)
         return cleaned
 
-    async def aredact_rows(self, policy: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    async def aredact_rows(
+        self,
+        policy: Any,
+        rows: list[dict[str, Any]],
+        source_map: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         """Async wrapper for redact_rows."""
         if not rows or (not policy.masked_columns and not policy.redacted_columns):
             return rows
         if policy.redacted_columns:
             await self.arefresh_if_needed(policy.tenant_id)
-        return self.redact_rows(policy, rows)
+        return self.redact_rows(policy, rows, source_map=source_map)
 
 
 def verify_and_ground_answer(

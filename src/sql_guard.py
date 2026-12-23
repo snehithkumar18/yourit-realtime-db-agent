@@ -124,6 +124,21 @@ def validate_and_rewrite_sql(
         if cname not in allowed_cols_union:
             return False, "", f"Access Denied: Column '{cname}' is not on the approved column allowlist."
 
+    # 3b. Reject SQL functions/expressions wrapping sensitive (masked or redacted) columns
+    sensitive_cols = {k.lower() for k in policy.masked_columns} | {
+        c.lower() for c in policy.redacted_columns
+    }
+    if sensitive_cols:
+        for fn in stmt.find_all((exp.Func, exp.Anonymous, exp.DPipe)):
+            for inner_col in fn.find_all(exp.Column):
+                cname = (inner_col.name or "").strip().lower()
+                if cname in sensitive_cols:
+                    return (
+                        False,
+                        "",
+                        f"Security Violation: SQL functions/expressions are not permitted on sensitive column '{cname}'.",
+                    )
+
     for sel in stmt.find_all(exp.Select):
         sel_tables = [t for t in sel.find_all(exp.Table) if t.name]
         if not sel_tables:
@@ -148,6 +163,21 @@ def validate_and_rewrite_sql(
 
     # 4. Parenthesize existing WHERE (prevents OR bypass) & inject filters on ALL tables in every SELECT
     forced_keys = {k.lower() for k in policy.forced_filters}
+    # 3b. Reject SQL functions/expressions wrapping sensitive (masked or redacted) columns
+    sensitive_cols = {k.lower() for k in policy.masked_columns} | {
+        c.lower() for c in policy.redacted_columns
+    }
+    if sensitive_cols:
+        for fn in stmt.find_all((exp.Func, exp.Anonymous, exp.DPipe)):
+            for inner_col in fn.find_all(exp.Column):
+                cname = (inner_col.name or "").strip().lower()
+                if cname in sensitive_cols:
+                    return (
+                        False,
+                        "",
+                        f"Security Violation: SQL functions/expressions are not permitted on sensitive column '{cname}'.",
+                    )
+
     for sel in stmt.find_all(exp.Select):
         sel_tables = [t for t in sel.find_all(exp.Table) if t.name]
         if not sel_tables:
@@ -190,3 +220,41 @@ def validate_and_rewrite_sql(
             stmt.limit(max_lim, copy=False)
 
     return True, stmt.sql(dialect=dialect), "Validated and scope-locked."
+
+
+def extract_result_source_columns(sql: str, dialect: str = "postgres") -> dict[str, str]:
+    """Map each top-level output column/alias back to its underlying source column name."""
+    if not sql or not sql.strip():
+        return {}
+    sql_dialect = "postgres" if dialect == "postgres" else "sqlite"
+    try:
+        stmt = sqlglot.parse_one(sql, read=sql_dialect)
+    except Exception:
+        return {}
+    if not isinstance(stmt, exp.Select):
+        return {}
+
+    def _resolve_select(sel: exp.Select) -> dict[str, str]:
+        sub_maps: dict[str, dict[str, str]] = {}
+        for subq in sel.find_all(exp.Subquery):
+            if subq.find_ancestor(exp.Select) is sel and isinstance(subq.this, exp.Select):
+                alias = (subq.alias or "").strip().lower()
+                if alias:
+                    sub_maps[alias] = _resolve_select(subq.this)
+
+        out: dict[str, str] = {}
+        for expr in sel.expressions:
+            out_name = (expr.alias_or_name or "").strip().lower()
+            if not out_name:
+                continue
+            col = expr.this if isinstance(expr, exp.Alias) else expr
+            if isinstance(col, exp.Column):
+                cname = (col.name or "").strip().lower()
+                ctbl = (col.table or "").strip().lower()
+                if ctbl and ctbl in sub_maps and cname in sub_maps[ctbl]:
+                    out[out_name] = sub_maps[ctbl][cname]
+                else:
+                    out[out_name] = cname
+        return out
+
+    return _resolve_select(stmt)

@@ -27,7 +27,7 @@ from src.governance import (
 )
 from src.llm_router import MultiLLMRouter
 from src.pii_redactor import PIIRedactor, verify_and_ground_answer
-from src.sql_guard import validate_and_rewrite_sql
+from src.sql_guard import extract_result_source_columns, validate_and_rewrite_sql
 
 logger = logging.getLogger(__name__)
 ProgressHook = Optional[Callable[[dict[str, Any]], Awaitable[None]]]
@@ -325,7 +325,8 @@ class RealtimeDBAgent:
                 {k: v for k, v in r.items() if k.lower() not in blocked_cols}
                 for r in rows
             ]
-            rows = await self.redactor.aredact_rows(policy, rows)
+            source_map = extract_result_source_columns(state["safe_sql"], dialect=self.db.dialect)
+            rows = await self.redactor.aredact_rows(policy, rows, source_map=source_map)
             dt_ms = (time.perf_counter() - t0) * 1000.0
             self.audit.log_telemetry(
                 query_id=state["query_id"],

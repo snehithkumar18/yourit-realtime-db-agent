@@ -140,6 +140,13 @@ class DBAuditLog:
             gem_cost = by_p["gemini"][1] if "gemini" in by_p else None
             groq_cost = by_p["groq"][1] if "groq" in by_p else None
 
+            tel_dur_row = conn.execute(
+                "SELECT COALESCE(SUM(duration_ms), 0) FROM telemetry_events WHERE query_id = ?",
+                (query_id,),
+            ).fetchone()
+            tel_dur = float(tel_dur_row[0]) if tel_dur_row and tel_dur_row[0] else 0.0
+            final_duration_ms = tel_dur if tel_dur > 0 else duration_ms
+
             stored_q = (
                 question
                 if settings.audit_store_raw_question
@@ -163,7 +170,7 @@ class DBAuditLog:
                     status,
                     guardrail_reason,
                     row_count,
-                    round(duration_ms, 2),
+                    round(final_duration_ms, 2),
                     total_tok,
                     gem_cost,
                     groq_cost,
@@ -264,13 +271,24 @@ class DBAuditLog:
             items = []
             for r in cur.fetchall():
                 d = dict(r)
-                tels = conn.execute(
-                    "SELECT provider, model, COALESCE(duration_ms, 0) FROM telemetry_events WHERE query_id = ? AND provider IN ('gemini', 'groq', 'local') ORDER BY id ASC",
+                all_tels = conn.execute(
+                    "SELECT provider, model, COALESCE(duration_ms, 0), COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0), COALESCE(estimated_cost_usd, 0) FROM telemetry_events WHERE query_id = ? ORDER BY id ASC",
                     (d["query_id"],),
                 ).fetchall()
-                if tels:
-                    d["model_used"] = f"{tels[0][0]}:{tels[0][1]}" if tels[0][1] else str(tels[0][0])
-                    d["llm_duration_ms"] = round(sum(float(x[2]) for x in tels), 2)
+                if all_tels:
+                    d["duration_ms"] = round(sum(float(x[2]) for x in all_tels), 2)
+                    d["total_tokens"] = int(sum(int(x[3]) for x in all_tels))
+                    gem_rows = [float(x[4]) for x in all_tels if x[0] == "gemini"]
+                    groq_rows = [float(x[4]) for x in all_tels if x[0] == "groq"]
+                    d["gemini_cost_usd"] = round(sum(gem_rows), 6) if gem_rows else None
+                    d["groq_cost_usd"] = round(sum(groq_rows), 6) if groq_rows else None
+                    llm_tels = [x for x in all_tels if x[0] in ("gemini", "groq", "local")]
+                    if llm_tels:
+                        d["model_used"] = f"{llm_tels[0][0]}:{llm_tels[0][1]}" if llm_tels[0][1] else str(llm_tels[0][0])
+                        d["llm_duration_ms"] = round(sum(float(x[2]) for x in llm_tels), 2)
+                    else:
+                        d["model_used"] = None
+                        d["llm_duration_ms"] = 0.0
                 else:
                     d["model_used"] = None
                     d["llm_duration_ms"] = 0.0

@@ -113,7 +113,7 @@ async function askAgent() {
         if (d.stage === 'telemetry' && d.telemetry) {
           const t = d.telemetry;
           lineDiv.style.color = '#94a3b8';
-          lineDiv.textContent = `[telemetry:${t.stage}] ${t.provider}:${t.model} | ${(t.duration_ms/1000).toFixed(2)}s | ${t.input_tokens}+${t.output_tokens} tok (${t.tokens_per_sec} tok/s)`;
+          lineDiv.textContent = `[telemetry:${t.stage}] ${t.provider}:${t.model} | ${(t.duration_ms/1000).toFixed(2)}s | ${t.input_tokens}+${t.output_tokens} tok`;
         } else {
           lineDiv.textContent = `[${d.stage}] ${d.message}`;
         }
@@ -150,17 +150,21 @@ async function inspectAudit(queryId) {
   const res = await fetch(`/api/audits/${encodeURIComponent(queryId)}/telemetry`, {headers: authHeaders()});
   if (!res.ok) return;
   const d = await res.json();
-  document.getElementById('auditTelQid').textContent = queryId;
+  const events = d.events || [];
+  const totalMs = events.reduce((a, e) => a + Number(e.duration_ms || 0), 0);
+  const totalTokens = events.reduce((a, e) => a + Number(e.input_tokens || 0) + Number(e.output_tokens || 0), 0);
+  const gemCost = events.filter((e) => e.provider === 'gemini').reduce((a, e) => a + Number(e.estimated_cost_usd || 0), 0);
+  const groqCost = events.filter((e) => e.provider === 'groq').reduce((a, e) => a + Number(e.estimated_cost_usd || 0), 0);
+  document.getElementById('auditTelQid').textContent = `${queryId} — Duration: ${(totalMs / 1000).toFixed(2)}s | Tokens: ${totalTokens} | Gemini: $${gemCost.toFixed(5)} | Groq: $${groqCost.toFixed(5)}`;
   document.getElementById('auditTelemetryPanel').style.display = 'block';
   const tb = document.getElementById('auditTelemetryBody');
   tb.textContent = '';
-  for (const e of (d.events || [])) {
+  for (const e of events) {
     const tr = document.createElement('tr');
     const c1 = document.createElement('td'); const k1 = document.createElement('code'); k1.textContent = e.stage || ''; c1.appendChild(k1); tr.appendChild(c1);
     const c2 = document.createElement('td'); c2.textContent = [e.provider, e.model].filter(Boolean).join(': ') || '-'; tr.appendChild(c2);
     const c3 = document.createElement('td'); c3.textContent = `${Number(e.duration_ms || 0).toFixed(1)} ms`; tr.appendChild(c3);
     const c4 = document.createElement('td'); c4.textContent = `${e.input_tokens || 0} / ${e.output_tokens || 0}`; tr.appendChild(c4);
-    const c5 = document.createElement('td'); c5.textContent = String(e.tokens_per_sec || 0); tr.appendChild(c5);
     const c6 = document.createElement('td'); c6.textContent = `$${Number(e.estimated_cost_usd || 0).toFixed(6)}`; tr.appendChild(c6);
     const c7 = document.createElement('td'); c7.textContent = e.detail || '-'; tr.appendChild(c7);
     tb.appendChild(tr);

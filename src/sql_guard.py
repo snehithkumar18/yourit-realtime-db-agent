@@ -228,7 +228,7 @@ def validate_and_rewrite_sql(
                 sel.where(
                     exp.In(
                         this=exp.Column(this=exp.to_identifier("incident_id"), table=exp.to_identifier(alias)),
-                        query=sub_sel,
+                        query=exp.Subquery(this=sub_sel),
                     ),
                     copy=False,
                 )
@@ -242,7 +242,7 @@ def validate_and_rewrite_sql(
                 sel.where(
                     exp.In(
                         this=exp.Column(this=exp.to_identifier("employee_id"), table=exp.to_identifier(alias)),
-                        query=sub_sel,
+                        query=exp.Subquery(this=sub_sel),
                     ),
                     copy=False,
                 )

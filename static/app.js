@@ -145,6 +145,28 @@ async function askAgent() {
   btn.disabled = false;
 }
 
+async function inspectAudit(queryId) {
+  if (!bearerToken) return;
+  const res = await fetch(`/api/audits/${encodeURIComponent(queryId)}/telemetry`, {headers: authHeaders()});
+  if (!res.ok) return;
+  const d = await res.json();
+  document.getElementById('auditTelQid').textContent = queryId;
+  document.getElementById('auditTelemetryPanel').style.display = 'block';
+  const tb = document.getElementById('auditTelemetryBody');
+  tb.textContent = '';
+  for (const e of (d.events || [])) {
+    const tr = document.createElement('tr');
+    const c1 = document.createElement('td'); const k1 = document.createElement('code'); k1.textContent = e.stage || ''; c1.appendChild(k1); tr.appendChild(c1);
+    const c2 = document.createElement('td'); c2.textContent = [e.provider, e.model].filter(Boolean).join(': ') || '-'; tr.appendChild(c2);
+    const c3 = document.createElement('td'); c3.textContent = `${Number(e.duration_ms || 0).toFixed(1)} ms`; tr.appendChild(c3);
+    const c4 = document.createElement('td'); c4.textContent = `${e.input_tokens || 0} / ${e.output_tokens || 0}`; tr.appendChild(c4);
+    const c5 = document.createElement('td'); c5.textContent = String(e.tokens_per_sec || 0); tr.appendChild(c5);
+    const c6 = document.createElement('td'); c6.textContent = `$${Number(e.estimated_cost_usd || 0).toFixed(6)}`; tr.appendChild(c6);
+    const c7 = document.createElement('td'); c7.textContent = e.detail || '-'; tr.appendChild(c7);
+    tb.appendChild(tr);
+  }
+}
+
 async function loadAudits() {
   const tbody = document.getElementById('auditBody');
   tbody.textContent = '';
@@ -154,15 +176,28 @@ async function loadAudits() {
   const d = await res.json();
   for (const a of (d.audits || [])) {
     const tr = document.createElement('tr');
+    const c0 = document.createElement('td');
+    c0.textContent = a.created_at ? new Date(a.created_at).toLocaleTimeString() : '-';
+    tr.appendChild(c0);
     const c1 = document.createElement('td'); const code1 = document.createElement('code'); code1.textContent = a.tenant_id; c1.appendChild(code1); tr.appendChild(c1);
     const c2 = document.createElement('td'); c2.textContent = a.question; tr.appendChild(c2);
     const c3 = document.createElement('td'); const b = document.createElement('span'); b.className = `badge ${a.status === 'executed' ? 'ok' : 'err'}`; b.textContent = a.status; c3.appendChild(b); tr.appendChild(c3);
     const c4 = document.createElement('td'); c4.textContent = String(a.row_count); tr.appendChild(c4);
     const c5 = document.createElement('td'); c5.textContent = `${((a.duration_ms || 0)/1000).toFixed(2)}s`; tr.appendChild(c5);
     const c6 = document.createElement('td'); c6.textContent = String(a.total_tokens || 0); tr.appendChild(c6);
-    const c7 = document.createElement('td'); c7.textContent = a.gemini_cost_usd != null ? `$${Number(a.gemini_cost_usd).toFixed(5)}` : 'Not used'; tr.appendChild(c7);
-    const c8 = document.createElement('td'); c8.textContent = a.groq_cost_usd != null ? `$${Number(a.groq_cost_usd).toFixed(5)}` : 'Not used'; tr.appendChild(c8);
+    const cm = document.createElement('td');
+    cm.textContent = a.model_used ? `${a.model_used} (${((a.llm_duration_ms || 0)/1000).toFixed(2)}s)` : '-';
+    tr.appendChild(cm);
+    const c7 = document.createElement('td'); c7.textContent = a.gemini_cost_usd != null ? `$${Number(a.gemini_cost_usd).toFixed(5)}` : '$0.00000'; tr.appendChild(c7);
+    const c8 = document.createElement('td'); c8.textContent = a.groq_cost_usd != null ? `$${Number(a.groq_cost_usd).toFixed(5)}` : '$0.00000'; tr.appendChild(c8);
     const c9 = document.createElement('td'); const code9 = document.createElement('code'); code9.textContent = a.safe_sql || a.guardrail_reason || ''; c9.appendChild(code9); tr.appendChild(c9);
+    const c10 = document.createElement('td');
+    const btn = document.createElement('button');
+    btn.className = 'sec';
+    btn.textContent = 'Inspect';
+    btn.addEventListener('click', () => inspectAudit(a.query_id));
+    c10.appendChild(btn);
+    tr.appendChild(c10);
     tbody.appendChild(tr);
   }
 }

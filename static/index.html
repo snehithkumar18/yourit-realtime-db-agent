@@ -106,19 +106,39 @@
         <table>
           <thead>
             <tr>
+              <th>Time</th>
               <th>Tenant</th>
               <th>Question</th>
               <th>Status</th>
               <th>Rows</th>
               <th>Latency</th>
               <th>Tokens</th>
+              <th>Model (Time)</th>
               <th>Gemini Cost</th>
               <th>Groq Cost</th>
               <th>Enforced SQL / Reason</th>
+              <th>Telemetry</th>
             </tr>
           </thead>
           <tbody id="auditBody"></tbody>
         </table>
+        <div id="auditTelemetryPanel" style="display:none;margin-top:16px">
+          <h4 style="margin:0 0 8px">Block-by-Block Telemetry (<span id="auditTelQid"></span>)</h4>
+          <table>
+            <thead>
+              <tr>
+                <th>Stage / Block</th>
+                <th>Provider / Model</th>
+                <th>Duration (ms)</th>
+                <th>In / Out Tokens</th>
+                <th>Speed (tok/s)</th>
+                <th>Est. Cost</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody id="auditTelemetryBody"></tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>

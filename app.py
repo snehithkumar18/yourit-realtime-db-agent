@@ -221,6 +221,14 @@ async def list_audits(principal: Principal = Depends(require_principal)) -> JSON
     )
 
 
+@app.get("/api/audits/{query_id}/telemetry")
+async def get_audit_telemetry(query_id: str, principal: Principal = Depends(require_principal)) -> JSONResponse:
+    events = _get_agent().audit.get_query_telemetry(query_id, principal.tenant_id)
+    if events is None:
+        raise HTTPException(status_code=404, detail="Audit record not found in your tenant scope.")
+    return JSONResponse({"query_id": query_id, "events": events})
+
+
 def _validate_write_table_and_cols(
     tenant_id: str, table: str, cols: list[str], live_schema: dict[str, list[str]]
 ) -> tuple[str, list[str]]:

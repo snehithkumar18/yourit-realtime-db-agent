@@ -235,6 +235,21 @@ class DBAuditLog:
                 )
             return [dict(r) for r in cur.fetchall()]
 
+    def get_query_telemetry(self, query_id: str, tenant_id: str) -> list[dict[str, Any]] | None:
+        """Return ordered stage telemetry for a query only if it belongs to tenant_id."""
+        with self._connect() as conn:
+            owner = conn.execute(
+                "SELECT 1 FROM query_audits WHERE query_id = ? AND tenant_id = ?",
+                (query_id, tenant_id),
+            ).fetchone()
+            if not owner:
+                return None
+            cur = conn.execute(
+                "SELECT stage, provider, model, duration_ms, input_tokens, output_tokens, tokens_per_sec, estimated_cost_usd, detail FROM telemetry_events WHERE query_id = ? ORDER BY id ASC",
+                (query_id,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
     def list_audits(self, limit: int = 30, tenant_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:
             if tenant_id:
@@ -246,4 +261,18 @@ class DBAuditLog:
                 cur = conn.execute(
                     "SELECT * FROM query_audits ORDER BY created_at DESC LIMIT ?", (limit,)
                 )
-            return [dict(r) for r in cur.fetchall()]
+            items = []
+            for r in cur.fetchall():
+                d = dict(r)
+                tels = conn.execute(
+                    "SELECT provider, model, COALESCE(duration_ms, 0) FROM telemetry_events WHERE query_id = ? AND provider IN ('gemini', 'groq', 'local') ORDER BY id ASC",
+                    (d["query_id"],),
+                ).fetchall()
+                if tels:
+                    d["model_used"] = f"{tels[0][0]}:{tels[0][1]}" if tels[0][1] else str(tels[0][0])
+                    d["llm_duration_ms"] = round(sum(float(x[2]) for x in tels), 2)
+                else:
+                    d["model_used"] = None
+                    d["llm_duration_ms"] = 0.0
+                items.append(d)
+            return items

@@ -40,6 +40,7 @@ _ANSWER_CACHE_MAX = 500
 _ANSWER_TTL_SECONDS = 15.0
 
 _SCHEMA_CACHE: dict[tuple[str, str], tuple[float, dict[str, list[str]]]] = {}
+_SCHEMA_CTX_CACHE: dict[tuple[str, str], tuple[float, str]] = {}
 _SCHEMA_TTL_SECONDS = 5.0
 
 
@@ -47,6 +48,7 @@ def invalidate_query_cache() -> None:
     """Clear cached query answers and adapter schema cache (called after DB/schema mutations)."""
     _ANSWER_CACHE.clear()
     _SCHEMA_CACHE.clear()
+    _SCHEMA_CTX_CACHE.clear()
 
 
 class IntentDecision(BaseModel):
@@ -69,6 +71,7 @@ class DBState(TypedDict):
     question: str
     started_perf: float
     live_schema: dict[str, list[str]]
+    schema_context: str
     generated_sql: str
     safe_sql: str
     rows: list[dict[str, Any]]
@@ -98,6 +101,16 @@ class RealtimeDBAgent:
         live = await self.db.introspect(tenant_id)
         _SCHEMA_CACHE[key] = (now, {k: list(v) for k, v in live.items()})
         return live
+
+    async def get_schema_context(self, tenant_id: str, live_schema: dict[str, list[str]]) -> str:
+        key = (tenant_id, self.db.identity)
+        now = time.monotonic()
+        cached = _SCHEMA_CTX_CACHE.get(key)
+        if cached and (now - cached[0]) < _SCHEMA_TTL_SECONDS:
+            return cached[1]
+        ctx = await self.db.introspect_context(tenant_id, live_schema)
+        _SCHEMA_CTX_CACHE[key] = (now, ctx)
+        return ctx
 
     async def _on_llm_tel(self, ev: dict[str, Any]) -> None:
         qid = _cv_query_id.get()
@@ -197,6 +210,7 @@ class RealtimeDBAgent:
     async def _node_load_metadata(self, state: DBState) -> dict[str, Any]:
         t0 = time.perf_counter()
         live = await self.get_schema(state["tenant_id"])
+        schema_ctx = await self.get_schema_context(state["tenant_id"], live) if live else ""
         dt_ms = (time.perf_counter() - t0) * 1000.0
         self.audit.log_telemetry(
             query_id=state["query_id"],
@@ -208,6 +222,7 @@ class RealtimeDBAgent:
             reason = "No authorized tables are currently available in the live database."
             return {
                 "live_schema": {},
+                "schema_context": "",
                 "status": "out_of_scope",
                 "guardrail_reason": reason,
                 "answer": reason,
@@ -216,11 +231,11 @@ class RealtimeDBAgent:
             "load_metadata",
             f"Live schema loaded ({len(live)} authorized tables: {', '.join(live.keys())})",
         )
-        return {"live_schema": live}
+        return {"live_schema": live, "schema_context": schema_ctx}
 
     async def _node_generate_sql(self, state: DBState) -> dict[str, Any]:
         policy = get_policy(state["tenant_id"])
-        schema_desc = "\n".join(
+        schema_desc = state.get("schema_context") or "\n".join(
             f"- {tbl}({', '.join(cols)})" for tbl, cols in state["live_schema"].items()
         )
         dialect_label = "PostgreSQL" if self.db.dialect == "postgres" else "SQLite"
@@ -477,6 +492,7 @@ class RealtimeDBAgent:
                 "question": question,
                 "started_perf": time.perf_counter(),
                 "live_schema": {},
+                "schema_context": "",
                 "generated_sql": "",
                 "safe_sql": "",
                 "rows": [],

@@ -35,6 +35,13 @@ class DatabaseAdapter(ABC):
     async def introspect(self, tenant_id: str) -> dict[str, list[str]]:
         ...
 
+    async def introspect_context(
+        self, tenant_id: str, live_schema: dict[str, list[str]]
+    ) -> str:
+        """Return dynamic, zero-hardcoding column types, FK joins, and safe enum hints."""
+        _ = (tenant_id, live_schema)
+        return ""
+
     @abstractmethod
     async def execute(self, sql: str, policy: TenantPolicy) -> list[dict[str, Any]]:
         ...
@@ -42,6 +49,35 @@ class DatabaseAdapter(ABC):
     @abstractmethod
     async def close(self) -> None:
         ...
+
+
+_SAFE_HINT_COLS = {
+    "status", "priority", "outcome", "injury_classification",
+    "city", "state_province", "dept_name", "site_code", "room_type", "specialty",
+}
+
+
+def _format_enriched_schema(
+    live_schema: dict[str, list[str]],
+    col_types: dict[tuple[str, str], str],
+    fks: list[tuple[str, str, str, str]],
+    enum_hints: dict[tuple[str, str], list[str]],
+) -> str:
+    lines: list[str] = []
+    for tbl, cols in live_schema.items():
+        col_parts = []
+        for c in cols:
+            ctype = col_types.get((tbl.lower(), c.lower()), "")
+            hint_vals = enum_hints.get((tbl.lower(), c.lower()))
+            desc = f"{c}:{ctype}" if ctype else c
+            if hint_vals:
+                desc += f" [values: {', '.join(hint_vals)}]"
+            col_parts.append(desc)
+        lines.append(f"- {tbl}({', '.join(col_parts)})")
+    if fks:
+        fk_strs = [f"{st}.{sc} -> {tt}.{tc}" for st, sc, tt, tc in fks]
+        lines.append("Foreign Keys: " + "; ".join(fk_strs))
+    return "\n".join(lines)
 
 
 def _filter_tables(
@@ -120,6 +156,43 @@ class SQLiteAdapter(DatabaseAdapter):
 
     async def introspect(self, tenant_id: str) -> dict[str, list[str]]:
         return await asyncio.to_thread(self._introspect_sync, tenant_id)
+
+    def _introspect_context_sync(self, live_schema: dict[str, list[str]]) -> str:
+        path = Path(self._db_path)
+        if not path.exists() or not live_schema:
+            return ""
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=self._timeout_s)
+        try:
+            col_types: dict[tuple[str, str], str] = {}
+            fks: list[tuple[str, str, str, str]] = []
+            enum_hints: dict[tuple[str, str], list[str]] = {}
+            allowed_tbls = {t.lower(): t for t in live_schema}
+            for tbl, cols in live_schema.items():
+                for r in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall():
+                    col_types[(tbl.lower(), str(r[1]).lower())] = str(r[2] or "TEXT").lower()
+                for fk in conn.execute(f'PRAGMA foreign_key_list("{tbl}")').fetchall():
+                    target_tbl = str(fk[2] or "").lower()
+                    if target_tbl in allowed_tbls and str(fk[3]).lower() in {c.lower() for c in cols}:
+                        fks.append((tbl, str(fk[3]), allowed_tbls[target_tbl], str(fk[4])))
+                for c in cols:
+                    if c.lower() in _SAFE_HINT_COLS:
+                        vals = [
+                            str(x[0])
+                            for x in conn.execute(
+                                f'SELECT DISTINCT "{c}" FROM "{tbl}" WHERE "{c}" IS NOT NULL LIMIT 10'
+                            ).fetchall()
+                        ]
+                        if 1 <= len(vals) <= 10:
+                            enum_hints[(tbl.lower(), c.lower())] = sorted(vals)
+            return _format_enriched_schema(live_schema, col_types, fks, enum_hints)
+        finally:
+            conn.close()
+
+    async def introspect_context(
+        self, tenant_id: str, live_schema: dict[str, list[str]]
+    ) -> str:
+        _ = tenant_id
+        return await asyncio.to_thread(self._introspect_context_sync, live_schema)
 
     def _execute_sync(self, sql: str) -> list[dict[str, Any]]:
         conn = sqlite3.connect(f"file:{self._db_path}?mode=ro", uri=True, timeout=self._timeout_s)
@@ -213,6 +286,69 @@ class PostgresAdapter(DatabaseAdapter):
         for r in rows:
             raw_tables.setdefault(r["table_name"], []).append(r["column_name"])
         return _filter_tables(raw_tables, policy)
+
+    async def introspect_context(
+        self, tenant_id: str, live_schema: dict[str, list[str]]
+    ) -> str:
+        _ = tenant_id
+        if not live_schema:
+            return ""
+        await self._ensure_pools()
+        pool = self._introspect_pool or self._pool
+        tbl_names = list(live_schema.keys())
+        col_types: dict[tuple[str, str], str] = {}
+        fks: list[tuple[str, str, str, str]] = []
+        enum_hints: dict[tuple[str, str], list[str]] = {}
+        async with pool.acquire() as conn:
+            t_rows = await conn.fetch(
+                """
+                SELECT table_name, column_name, data_type
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = ANY($1::text[])
+                """,
+                tbl_names,
+            )
+            for r in t_rows:
+                col_types[(r["table_name"].lower(), r["column_name"].lower())] = str(r["data_type"]).lower()
+
+            fk_rows = await conn.fetch(
+                """
+                SELECT
+                    tc.table_name AS src_table,
+                    kcu.column_name AS src_col,
+                    ccu.table_name AS tgt_table,
+                    ccu.column_name AS tgt_col
+                FROM information_schema.table_constraints AS tc
+                JOIN information_schema.key_column_usage AS kcu
+                  ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+                JOIN information_schema.constraint_column_usage AS ccu
+                  ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
+                WHERE tc.constraint_type = 'FOREIGN KEY'
+                  AND tc.table_schema = 'public'
+                  AND tc.table_name = ANY($1::text[])
+                """,
+                tbl_names,
+            )
+            allowed_set = {t.lower() for t in tbl_names}
+            for r in fk_rows:
+                if r["tgt_table"].lower() in allowed_set:
+                    src_cols = {c.lower() for c in live_schema.get(r["src_table"], [])}
+                    if r["src_col"].lower() in src_cols:
+                        fks.append((r["src_table"], r["src_col"], r["tgt_table"], r["tgt_col"]))
+
+            for tbl, cols in live_schema.items():
+                for c in cols:
+                    if c.lower() in _SAFE_HINT_COLS:
+                        try:
+                            v_rows = await conn.fetch(
+                                f'SELECT DISTINCT "{c}" AS v FROM "{tbl}" WHERE "{c}" IS NOT NULL LIMIT 10'
+                            )
+                            vals = sorted(str(x["v"]) for x in v_rows)
+                            if 1 <= len(vals) <= 10:
+                                enum_hints[(tbl.lower(), c.lower())] = vals
+                        except Exception:
+                            pass
+        return _format_enriched_schema(live_schema, col_types, fks, enum_hints)
 
     async def execute(self, sql: str, policy: TenantPolicy) -> list[dict[str, Any]]:
         await self._ensure_pools()

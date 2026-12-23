@@ -27,6 +27,7 @@ from src.governance import (
 )
 from src.llm_router import MultiLLMRouter
 from src.pii_redactor import PIIRedactor, verify_and_ground_answer
+from src.schema_dictionary import retrieve_relevant_context, sync_dictionary_with_live_schema
 from src.sql_guard import extract_result_source_columns, validate_and_rewrite_sql
 
 logger = logging.getLogger(__name__)
@@ -210,13 +211,27 @@ class RealtimeDBAgent:
     async def _node_load_metadata(self, state: DBState) -> dict[str, Any]:
         t0 = time.perf_counter()
         live = await self.get_schema(state["tenant_id"])
-        schema_ctx = await self.get_schema_context(state["tenant_id"], live) if live else ""
+        if live:
+            col_types, fks, enum_hints = await self.db.introspect_metadata_parts(state["tenant_id"], live)
+            dictionary, drift = sync_dictionary_with_live_schema(live, col_types, fks)
+            if drift:
+                self.audit.log_telemetry(
+                    query_id=state["query_id"],
+                    stage="schema_drift",
+                    detail="; ".join(drift[:5]),
+                )
+                await self._emit("schema_drift", f"Schema change flagged for approval: {'; '.join(drift[:3])}")
+            schema_ctx, selected_tbls = retrieve_relevant_context(
+                state["question"], live, dictionary=dictionary, enum_hints=enum_hints, top_k=4
+            )
+        else:
+            schema_ctx, selected_tbls = "", []
         dt_ms = (time.perf_counter() - t0) * 1000.0
         self.audit.log_telemetry(
             query_id=state["query_id"],
             stage="load_metadata",
             duration_ms=dt_ms,
-            detail=f"Visible tables: {list(live.keys())}",
+            detail=f"Visible={len(live)} | Top-K={selected_tbls}",
         )
         if not live:
             reason = "No authorized tables are currently available in the live database."
@@ -229,7 +244,7 @@ class RealtimeDBAgent:
             }
         await self._emit(
             "load_metadata",
-            f"Live schema loaded ({len(live)} authorized tables: {', '.join(live.keys())})",
+            f"Live schema loaded ({len(live)} authorized; Top-K sent to AI: {', '.join(selected_tbls)})",
         )
         return {"live_schema": live, "schema_context": schema_ctx}
 
@@ -448,6 +463,36 @@ class RealtimeDBAgent:
                 await self._emit(
                     "finalize_answer",
                     "Formatted 1-row scalar result deterministically (0 LLM tokens, zero hallucination)",
+                )
+            elif len(rows) <= 20 and not any(
+                c.lower() in ("injury_description", "sanitized_description", "confidential_medical_notes", "summary_notes")
+                for c in rows[0]
+            ):
+                lines = []
+                for r in rows:
+                    parts = []
+                    for k, v in r.items():
+                        if v is None:
+                            continue
+                        if any(tok in k.lower() for tok in ("budget", "usd", "cost", "amount", "revenue")):
+                            try:
+                                parts.append(f"{k}: ${float(v):,.2f}")
+                                continue
+                            except Exception:
+                                pass
+                        parts.append(f"{k}: {v}")
+                    if parts:
+                        lines.append("- " + " | ".join(parts))
+                answer = "\n".join(lines) if lines else "No matching records found."
+                self.audit.log_telemetry(
+                    query_id=state["query_id"],
+                    stage="deterministic_answer",
+                    duration_ms=0.1,
+                    detail=f"Formatted {len(rows)} structured row(s) directly (0 LLM tokens)",
+                )
+                await self._emit(
+                    "finalize_answer",
+                    f"Formatted {len(rows)} structured row(s) deterministically (0 extra LLM tokens, zero hallucination)",
                 )
             else:
                 policy = get_policy(state["tenant_id"])

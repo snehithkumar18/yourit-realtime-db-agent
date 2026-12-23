@@ -49,7 +49,13 @@ class _LocalOpenAICompatLLM:
         async with httpx.AsyncClient(timeout=self.timeout_s) as client:
             resp = await client.post(
                 f"{self.base_url}/chat/completions",
-                json={"model": self.model, "messages": payload_msgs, "temperature": 0.0},
+                json={
+                    "model": self.model,
+                    "messages": payload_msgs,
+                    "temperature": 0.0,
+                    "max_tokens": 220,
+                    "keep_alive": "30m",
+                },
             )
             resp.raise_for_status()
             data = resp.json()

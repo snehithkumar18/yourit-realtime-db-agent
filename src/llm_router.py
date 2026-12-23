@@ -186,6 +186,7 @@ class MultiLLMRouter:
         last_err: Exception | None = None
         prompt_chars = len(system_prompt) + len(user_prompt)
         messages = [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+        fields_hint = ", ".join(f'"{k}"' for k in schema.model_fields)
         for name, llm in self._providers():
             t0 = time.perf_counter()
             try:
@@ -208,8 +209,8 @@ class MultiLLMRouter:
                         [
                             SystemMessage(
                                 content=(
-                                    f"{system_prompt}\n\nReturn ONLY valid JSON matching:\n"
-                                    f"{json.dumps(schema.model_json_schema())}"
+                                    f"{system_prompt}\n\n"
+                                    f"Return ONLY a valid JSON object with keys ({fields_hint}), no markdown and no schema."
                                 )
                             ),
                             HumanMessage(content=user_prompt),

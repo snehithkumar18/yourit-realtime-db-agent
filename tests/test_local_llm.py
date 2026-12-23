@@ -26,7 +26,7 @@ def test_local_llm_offline_routing(monkeypatch) -> None:
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length).decode("utf-8"))
             calls.append(body)
-            is_json = "Return ONLY valid JSON" in body["messages"][0]["content"]
+            is_json = "Return ONLY a valid JSON object" in body["messages"][0]["content"]
             content = '{"sql": "SELECT COUNT(*) FROM osha_incidents"}' if is_json else "There are 4 incidents."
             resp = json.dumps(
                 {

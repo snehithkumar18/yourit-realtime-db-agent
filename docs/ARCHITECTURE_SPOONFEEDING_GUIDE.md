@@ -78,3 +78,14 @@
   **A:** *"The AI model (`Ollama`) already runs 100% offline. Internet is only used right now to reach Supabase Cloud; if you point `DATABASE_URL` to a local or company-intranet PostgreSQL/SQL Server, the entire system runs 100% air-gapped with zero internet."*
 - **Q: "What if the AI hallucinates a number or tries to run `DELETE`?"**  
   **A:** *"Two independent locks stop writes: `sqlglot` AST blocks non-`SELECT` queries before reaching the DB, and Supabase only grants `SELECT`. For hallucinations, `verify_and_ground_answer()` checks every number and proper noun against the returned DB rows."*
+
+---
+
+## 6. How Real-Time Data Is Handled (Zero Stale Copies)
+
+When someone adds, updates, or deletes a row (or adds a new table/column) in **Supabase PostgreSQL**, here is how our agent stays **real-time**:
+
+1. **No Vector DB / No RAG Copies:** We never copy database rows into an AI memory store. Every query hits the **live Supabase PostgreSQL** database directly.
+2. **Live Schema Refresh (`5s` TTL Cache):** Block 4 (`load_metadata`) checks `information_schema` directly from Supabase (`_SCHEMA_TTL_SECONDS = 5.0`). So any new table, column, or status value appears within **5 seconds** (or immediately if `invalidate_query_cache()` is called).
+3. **Short Answer Cache (`15s` TTL, 500-Entry LRU):** Only identical repeated questions are cached for **15 seconds** (`_ANSWER_TTL_SECONDS = 15.0`) to protect the database from duplicate spam clicks. After 15 seconds, the next question re-queries live Supabase rows.
+4. **Live Read-Only Execution (`execute_sql`):** Every non-cached query opens a fresh `READ ONLY` transaction on Supabase with a `5s` timeout (`statement_timeout`) and `LIMIT 50`, returning the exact current rows at that moment.

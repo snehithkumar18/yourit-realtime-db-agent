@@ -9,7 +9,7 @@ from typing import Any
 
 from src.config import BASE_DIR
 
-_DEFAULT_DICT_PATH = BASE_DIR / "config" / "schema_dictionary.json"
+_DEFAULT_DICT_PATH = BASE_DIR / "config" / "catalog.json"
 
 _SEED_DICTIONARY: dict[str, Any] = {
     "version": 1,
@@ -27,7 +27,8 @@ _SEED_DICTIONARY: dict[str, Any] = {
                 "naics_code": {"type": "text", "means": "6-digit NAICS industry classification code.", "also_called": ["industry code"]},
             },
             "samples": [
-                {"site_code": "PLT-DEMO", "name": "Demo Plant - Sample City", "city": "Sample City", "state_province": "TX"},
+                {"site_code": "PLT-DEMO1", "name": "Demo Plant - Sample North", "city": "Sample North", "state_province": "TX"},
+                {"site_code": "WH-DEMO2", "name": "Demo Hub - Sample South", "city": "Sample South", "state_province": "TX"},
             ],
         },
         "departments": {
@@ -43,6 +44,7 @@ _SEED_DICTIONARY: dict[str, Any] = {
             },
             "samples": [
                 {"dept_code": "DEMO-OPS", "dept_name": "Demo Operations", "budget_annual_usd": 100000.00},
+                {"dept_code": "DEMO-ENG", "dept_name": "Demo Engineering", "budget_annual_usd": 250000.00},
             ],
         },
         "osha_incidents": {
@@ -68,7 +70,8 @@ _SEED_DICTIONARY: dict[str, Any] = {
                 "status": {"type": "text", "means": "Investigation status: Open, Under Investigation, Closed.", "also_called": ["case status"]},
             },
             "samples": [
-                {"case_number": "2026-999", "outcome": "Days Away", "days_away_from_work": 5, "injury_description": "Sample slip on wet floor.", "status": "Open"},
+                {"case_number": "2026-998", "outcome": "Days Away", "days_away_from_work": 5, "injury_description": "Sample slip on wet floor.", "status": "Open"},
+                {"case_number": "2026-999", "outcome": "Other Recordable", "days_away_from_work": 0, "injury_description": "Sample minor bruise.", "status": "Closed"},
             ],
         },
         "osha_300a_summaries": {
@@ -88,6 +91,7 @@ _SEED_DICTIONARY: dict[str, Any] = {
                 "certified_date": {"type": "date", "means": "Date summary was certified.", "also_called": []},
             },
             "samples": [
+                {"calendar_year": 2025, "avg_num_employees": 90, "total_hours_worked": 180000.00, "total_days_away_cases": 0},
                 {"calendar_year": 2026, "avg_num_employees": 100, "total_hours_worked": 200000.00, "total_days_away_cases": 1},
             ],
         },
@@ -106,6 +110,7 @@ _SEED_DICTIONARY: dict[str, Any] = {
             },
             "samples": [
                 {"action_title": "Sample safety guard fix", "priority": "High", "status": "Pending"},
+                {"action_title": "Sample floor tape", "priority": "Medium", "status": "Completed"},
             ],
         },
         "chemical_inventory": {
@@ -125,6 +130,7 @@ _SEED_DICTIONARY: dict[str, Any] = {
             },
             "samples": [
                 {"chemical_name": "Sample Solvent", "quantity_gallons": 50.0, "hazard_class": "Flammable"},
+                {"chemical_name": "Sample Cleaner", "quantity_gallons": 20.0, "hazard_class": "Corrosive"},
             ],
         },
         "site_inspections": {
@@ -144,6 +150,7 @@ _SEED_DICTIONARY: dict[str, Any] = {
             },
             "samples": [
                 {"inspection_code": "INSP-DEMO-1", "score_percent": 94, "violations_found": 1},
+                {"inspection_code": "INSP-DEMO-2", "score_percent": 98, "violations_found": 0},
             ],
         },
         "safety_training_records": {
@@ -160,6 +167,7 @@ _SEED_DICTIONARY: dict[str, Any] = {
             },
             "samples": [
                 {"course_code": "SAFE-101", "course_name": "Sample Forklift Safety", "status": "Valid"},
+                {"course_code": "SAFE-102", "course_name": "Sample Hazard Comm", "status": "Valid"},
             ],
         },
         "employees": {
@@ -176,7 +184,8 @@ _SEED_DICTIONARY: dict[str, Any] = {
                 "ssn_encrypted_or_raw": {"type": "text", "means": "Social Security Number (always masked as ***-**-XXXX).", "also_called": ["ssn"]},
             },
             "samples": [
-                {"employee_code": "EMP-000", "full_name": "Sample Worker", "job_title": "Technician", "ssn_encrypted_or_raw": "***-**-0000"},
+                {"employee_code": "EMP-000", "full_name": "Sample Worker A", "job_title": "Technician", "ssn_encrypted_or_raw": "***-**-0000"},
+                {"employee_code": "EMP-001", "full_name": "Sample Worker B", "job_title": "Operator", "ssn_encrypted_or_raw": "***-**-0001"},
             ],
         },
         "privacy_case_registry": {
@@ -192,7 +201,8 @@ _SEED_DICTIONARY: dict[str, Any] = {
                 "logged_by": {"type": "text", "means": "HR officer who logged the record.", "also_called": []},
             },
             "samples": [
-                {"confidential_case_number": "2026-PRIV-99", "privacy_reason": "Sample Privacy Reason"},
+                {"confidential_case_number": "2026-PRIV-98", "privacy_reason": "Sample Privacy Reason A"},
+                {"confidential_case_number": "2026-PRIV-99", "privacy_reason": "Sample Privacy Reason B"},
             ],
         },
         "v_osha_300_public": {
@@ -269,11 +279,15 @@ def sync_dictionary_with_live_schema(
     live_schema: dict[str, list[str]],
     col_types: dict[tuple[str, str], str] | None = None,
     fks: list[tuple[str, str, str, str]] | None = None,
+    table_oids: dict[str, int] | None = None,
+    col_attnums: dict[tuple[str, str], int] | None = None,
     path: Path | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """
-    Compare live DB schema against schema_dictionary.json.
-    - New/unseen tables or columns are added with `approved: false` (security gate: hidden from LLM until admin approves).
+    Compare live DB schema against catalog.json.
+    - Tracks renames via PostgreSQL `table_oid` (pg_class.oid) and `attnum` (pg_attribute.attnum),
+      keeping the old name in `also_called` and preserving hand-written `means`.
+    - New or renamed tables/columns are added with `approved: false` and `review_status: "draft"`.
     - Deleted columns/tables are flagged as `removed: true` while preserving aliases.
     Returns (dictionary, drift_notes).
     """
@@ -283,18 +297,45 @@ def sync_dictionary_with_live_schema(
     drift: list[str] = []
     changed = False
 
+    # Map existing table_oid -> table_name for rename detection
+    oid_to_tbl: dict[int, str] = {}
+    for etbl, emeta in tables.items():
+        if isinstance(emeta.get("table_oid"), int):
+            oid_to_tbl[emeta["table_oid"]] = etbl
+
+    live_tbl_set = {t.lower() for t in live_schema}
+
     for tbl, cols in live_schema.items():
         tlow = tbl.lower()
+        live_oid = (table_oids or {}).get(tlow)
+        if tlow not in tables and live_oid and live_oid in oid_to_tbl:
+            old_tbl = oid_to_tbl[live_oid]
+            if old_tbl in tables and old_tbl not in live_tbl_set:
+                moved = tables.pop(old_tbl)
+                moved["approved"] = False
+                moved["review_status"] = "draft"
+                moved_aliases = list(moved.get("also_called") or [])
+                if old_tbl not in moved_aliases:
+                    moved_aliases.append(old_tbl)
+                moved["also_called"] = moved_aliases
+                tables[tlow] = moved
+                drift.append(f"Table renamed '{old_tbl}' -> '{tbl}' (oid={live_oid}, pending_approval)")
+                changed = True
+
         if tlow not in tables:
             tables[tlow] = {
-                "means": f"Newly discovered table '{tbl}' (pending admin description & approval).",
+                "means": f"Draft description for '{tbl}' (pending admin review).",
+                "review_status": "draft",
                 "approved": False,
+                "table_oid": live_oid,
                 "joins": [],
                 "columns": {
-                    c: {
+                    c.lower(): {
                         "type": (col_types or {}).get((tlow, c.lower()), "text"),
                         "means": c.replace("_", " "),
                         "also_called": [],
+                        "attnum": (col_attnums or {}).get((tlow, c.lower())),
+                        "review_status": "draft",
                         "approved": False,
                     }
                     for c in cols
@@ -306,25 +347,56 @@ def sync_dictionary_with_live_schema(
             continue
 
         tentry = tables[tlow]
+        if live_oid is not None and tentry.get("table_oid") != live_oid:
+            tentry["table_oid"] = live_oid
+            changed = True
         tcols = tentry.setdefault("columns", {})
         live_set = {c.lower() for c in cols}
 
+        # Map attnum -> old column name for column rename detection
+        att_to_col: dict[int, str] = {}
+        for ec, ecmeta in tcols.items():
+            if isinstance(ecmeta.get("attnum"), int):
+                att_to_col[ecmeta["attnum"]] = ec
+
         for c in cols:
             clow = c.lower()
+            live_att = (col_attnums or {}).get((tlow, clow))
+            if clow not in tcols and live_att and live_att in att_to_col:
+                old_col = att_to_col[live_att]
+                if old_col in tcols and old_col not in live_set:
+                    moved_col = tcols.pop(old_col)
+                    moved_aliases = list(moved_col.get("also_called") or [])
+                    if old_col not in moved_aliases:
+                        moved_aliases.append(old_col)
+                    moved_col["also_called"] = moved_aliases
+                    moved_col["approved"] = False
+                    moved_col["review_status"] = "draft"
+                    moved_col.pop("removed", None)
+                    tcols[clow] = moved_col
+                    drift.append(f"Column renamed '{tbl}.{old_col}' -> '{tbl}.{c}' (attnum={live_att}, pending_approval)")
+                    changed = True
+
             if clow not in tcols:
                 tcols[clow] = {
                     "type": (col_types or {}).get((tlow, clow), "text"),
                     "means": clow.replace("_", " "),
                     "also_called": [],
+                    "attnum": live_att,
+                    "review_status": "draft",
                     "approved": False,
                 }
                 drift.append(f"New column '{tbl}.{c}' detected (pending_approval)")
                 changed = True
-            elif col_types and (tlow, clow) in col_types:
-                new_t = col_types[(tlow, clow)]
-                if tcols[clow].get("type") != new_t:
-                    tcols[clow]["type"] = new_t
+            else:
+                if live_att is not None and tcols[clow].get("attnum") != live_att:
+                    tcols[clow]["attnum"] = live_att
                     changed = True
+                if col_types and (tlow, clow) in col_types:
+                    new_t = col_types[(tlow, clow)]
+                    if tcols[clow].get("type") != new_t:
+                        tcols[clow]["type"] = new_t
+                        changed = True
 
         for existing_c in list(tcols.keys()):
             if existing_c.lower() not in live_set and not tcols[existing_c].get("removed"):
@@ -341,6 +413,12 @@ def sync_dictionary_with_live_schema(
                         tentry.setdefault("joins", []).append(fs)
                         changed = True
 
+    for existing_t in list(tables.keys()):
+        if existing_t.lower() not in live_tbl_set and not tables[existing_t].get("removed"):
+            tables[existing_t]["removed"] = True
+            drift.append(f"Table '{existing_t}' no longer in live schema")
+            changed = True
+
     if changed:
         target.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return data, drift
@@ -351,11 +429,11 @@ def retrieve_relevant_context(
     live_schema: dict[str, list[str]],
     dictionary: dict[str, Any] | None = None,
     enum_hints: dict[tuple[str, str], list[str]] | None = None,
-    top_k: int = 4,
+    top_k: int = 3,
 ) -> tuple[str, list[str]]:
     """
-    Vanna-style Top-K table retrieval: pick only the most relevant authorized tables
-    (plus FK neighbors) and format compact semantic descriptions, aliases, and fake samples.
+    Vanna-style Top-K table retrieval: pick only the most relevant role-approved tables
+    plus their FK join tables, and format them as compact JSON.
     """
     d = dictionary or load_dictionary()
     tables_meta = d.get("tables", {})
@@ -391,45 +469,52 @@ def retrieve_relevant_context(
 
     scored.sort(key=lambda x: x[0], reverse=True)
     selected: list[str] = [t for _, t in scored[:top_k]]
-    if "establishments" in live_schema and "establishments" not in selected and any(
-        w in q_tokens for w in ("austin", "dallas", "site", "sites", "plant", "hub", "both")
-    ):
-        selected.append("establishments")
 
-    lines: list[str] = []
+    # Automatically include FK join neighbor tables that are role-approved
+    live_by_low = {t.lower(): t for t in live_schema}
+    for tbl in list(selected):
+        tmeta = tables_meta.get(tbl.lower(), {})
+        for j in tmeta.get("joins") or []:
+            m = re.search(r"->\s*([a-zA-Z0-9_]+)\.", str(j))
+            if m:
+                target_low = m.group(1).lower()
+                if target_low in live_by_low:
+                    real_t = live_by_low[target_low]
+                    if tables_meta.get(target_low, {}).get("approved") is not False and real_t not in selected:
+                        selected.append(real_t)
+
+    compact_tables: dict[str, Any] = {}
     for tbl in selected:
         tlow = tbl.lower()
         tmeta = tables_meta.get(tlow, {})
         tcols = tmeta.get("columns", {})
         approved_cols = [c for c in live_schema[tbl] if tcols.get(c.lower(), {}).get("approved") is not False]
-        col_strs = []
+        cols_obj: dict[str, Any] = {}
         for c in approved_cols:
             cmeta = tcols.get(c.lower(), {})
-            ctype = cmeta.get("type", "")
-            aliases = cmeta.get("also_called") or []
+            c_entry: dict[str, Any] = {"type": cmeta.get("type", "text")}
+            if cmeta.get("also_called"):
+                c_entry["aka"] = cmeta["also_called"][:3]
             vals = (enum_hints or {}).get((tlow, c.lower()))
-            s = f"{c}:{ctype}" if ctype else c
-            if aliases:
-                s += f" (aka {','.join(aliases[:2])})"
             if vals:
-                s += f" [{ '|'.join(vals) }]"
-            col_strs.append(s)
-        means = tmeta.get("means", "")
-        lines.append(f"- {tbl}: {means}\n  Cols: {', '.join(col_strs)}")
+                c_entry["values"] = vals
+            cols_obj[c] = c_entry
+        t_obj: dict[str, Any] = {"means": tmeta.get("means", ""), "columns": cols_obj}
         if tmeta.get("joins"):
-            lines.append(f"  Joins: {'; '.join(tmeta['joins'])}")
+            t_obj["joins"] = tmeta["joins"]
         if tmeta.get("samples"):
-            lines.append(f"  Sample: {json.dumps(tmeta['samples'][0], separators=(',', ':'))}")
+            t_obj["samples"] = tmeta["samples"][:2]
+        compact_tables[tbl] = t_obj
 
-    # Include up to 2 relevant SQL pattern examples
-    ex_lines = []
+    ex_list = []
     for ex in d.get("sql_examples", []):
         ex_toks = set(re.findall(r"[a-z0-9_]+", ex["q"].lower()))
         if len(q_tokens & ex_toks) >= 2:
-            ex_lines.append(f"Q: {ex['q']}\nSQL: {ex['sql']}")
-        if len(ex_lines) >= 2:
+            ex_list.append(ex)
+        if len(ex_list) >= 2:
             break
-    if ex_lines:
-        lines.append("Reference SQL Patterns:\n" + "\n".join(ex_lines))
 
-    return "\n".join(lines), selected
+    payload: dict[str, Any] = {"tables": compact_tables}
+    if ex_list:
+        payload["examples"] = ex_list
+    return json.dumps(payload, separators=(",", ":")), selected

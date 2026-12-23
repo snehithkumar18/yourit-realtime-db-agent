@@ -50,6 +50,13 @@ class DatabaseAdapter(ABC):
         _ = (tenant_id, live_schema)
         return {}, [], {}
 
+    async def introspect_pg_ids(
+        self, live_schema: dict[str, list[str]]
+    ) -> tuple[dict[str, int], dict[tuple[str, str], int]]:
+        """Return (table_oids, col_attnums) for PostgreSQL OID/attnum rename tracking."""
+        _ = live_schema
+        return {}, {}
+
     @abstractmethod
     async def execute(self, sql: str, policy: TenantPolicy) -> list[dict[str, Any]]:
         ...
@@ -426,6 +433,46 @@ class PostgresAdapter(DatabaseAdapter):
                         except Exception:
                             pass
         return col_types, fks, enum_hints
+
+    async def introspect_pg_ids(
+        self, live_schema: dict[str, list[str]]
+    ) -> tuple[dict[str, int], dict[tuple[str, str], int]]:
+        if not live_schema:
+            return {}, {}
+        await self._ensure_pools()
+        pool = self._introspect_pool or self._pool
+        tbl_names = list(live_schema.keys())
+        table_oids: dict[str, int] = {}
+        col_attnums: dict[tuple[str, str], int] = {}
+        async with pool.acquire() as conn:
+            t_rows = await conn.fetch(
+                """
+                SELECT c.relname, c.oid::bigint AS oid
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public' AND c.relname = ANY($1::text[])
+                """,
+                tbl_names,
+            )
+            for r in t_rows:
+                table_oids[str(r["relname"]).lower()] = int(r["oid"])
+
+            a_rows = await conn.fetch(
+                """
+                SELECT c.relname, a.attname, a.attnum
+                FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relname = ANY($1::text[])
+                  AND a.attnum > 0
+                  AND NOT a.attisdropped
+                """,
+                tbl_names,
+            )
+            for r in a_rows:
+                col_attnums[(str(r["relname"]).lower(), str(r["attname"]).lower())] = int(r["attnum"])
+        return table_oids, col_attnums
 
     async def execute(self, sql: str, policy: TenantPolicy) -> list[dict[str, Any]]:
         await self._ensure_pools()

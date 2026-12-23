@@ -213,8 +213,12 @@ class RealtimeDBAgent:
         live = await self.get_schema(state["tenant_id"])
         if live:
             col_types, fks, enum_hints = await self.db.introspect_metadata_parts(state["tenant_id"], live)
-            dictionary, drift = sync_dictionary_with_live_schema(live, col_types, fks)
+            table_oids, col_attnums = await self.db.introspect_pg_ids(live)
+            dictionary, drift = sync_dictionary_with_live_schema(
+                live, col_types, fks, table_oids=table_oids, col_attnums=col_attnums
+            )
             if drift:
+                invalidate_query_cache()
                 self.audit.log_telemetry(
                     query_id=state["query_id"],
                     stage="schema_drift",
@@ -222,7 +226,7 @@ class RealtimeDBAgent:
                 )
                 await self._emit("schema_drift", f"Schema change flagged for approval: {'; '.join(drift[:3])}")
             schema_ctx, selected_tbls = retrieve_relevant_context(
-                state["question"], live, dictionary=dictionary, enum_hints=enum_hints, top_k=4
+                state["question"], live, dictionary=dictionary, enum_hints=enum_hints, top_k=3
             )
         else:
             schema_ctx, selected_tbls = "", []

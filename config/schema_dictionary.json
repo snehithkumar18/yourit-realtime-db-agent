@@ -310,13 +310,15 @@
           "type": "text",
           "means": "treating physician name",
           "also_called": [],
-          "approved": false
+          "approved": false,
+          "removed": true
         },
         "medical_facility_name": {
           "type": "text",
           "means": "medical facility name",
           "also_called": [],
-          "approved": false
+          "approved": false,
+          "removed": true
         }
       },
       "samples": [
@@ -486,7 +488,8 @@
           "type": "uuid",
           "means": "assigned to",
           "also_called": [],
-          "approved": false
+          "approved": false,
+          "removed": true
         }
       },
       "samples": [
@@ -716,7 +719,8 @@
           "type": "uuid",
           "means": "employee id",
           "also_called": [],
-          "approved": false
+          "approved": false,
+          "removed": true
         }
       },
       "samples": [

@@ -365,7 +365,10 @@ class PostgresAdapter(DatabaseAdapter):
                 await conn.execute(
                     f"SET LOCAL idle_in_transaction_session_timeout = {int(self._cfg.pg_idle_in_tx_timeout_ms)}"
                 )
-                tenant_val = policy.forced_filters.get("tenant_id") or policy.tenant_id
+                tenant_val = (
+                    policy.forced_filters.get("tenant_id")
+                    or ("osha_hr_admin" if policy.db_role == "osha_hr_admin_ro" else policy.tenant_id)
+                )
                 await conn.execute("SELECT set_config('app.tenant_id', $1, true)", tenant_val)
                 city_val = policy.forced_filters.get("city", "")
                 await conn.execute("SELECT set_config('app.city', $1, true)", city_val)

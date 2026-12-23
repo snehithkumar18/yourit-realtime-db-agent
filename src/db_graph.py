@@ -270,6 +270,12 @@ class RealtimeDBAgent:
         if state.get("guardrail_reason") and state["attempts"] > 0:
             user += f"\nPrevious error to fix: {state['guardrail_reason']}"
 
+        active_model = settings.local_llm_model if settings.local_llm_enabled else settings.gemini_model
+        active_prov = "local" if settings.local_llm_enabled else "cloud"
+        await self._emit(
+            "generate_sql",
+            f"Calling {active_prov}:{active_model} (attempt {state['attempts'] + 1}) with live schema...",
+        )
         gen = await self.llm.ainvoke_structured(system, user, SQLGeneration, stage="generate_sql")
         await self._emit("generate_sql", f"Generated candidate SQL: {gen.sql}")
         return {"generated_sql": gen.sql, "attempts": state["attempts"] + 1}
@@ -438,6 +444,10 @@ class RealtimeDBAgent:
                     duration_ms=0.1,
                     detail="Formatted 1-row scalar result directly",
                 )
+                await self._emit(
+                    "finalize_answer",
+                    "Formatted 1-row scalar result deterministically (0 LLM tokens, zero hallucination)",
+                )
             else:
                 policy = get_policy(state["tenant_id"])
                 system = (
@@ -454,6 +464,10 @@ class RealtimeDBAgent:
                 else:
                     redacted_q, _ = await self.redactor.aredact(state["tenant_id"], state["question"])
                 user = f"Question: {redacted_q}\nLive DB Rows:\n{json.dumps(rows, separators=(',', ':'))}"
+                await self._emit(
+                    "finalize_answer",
+                    f"Synthesizing grounded plain-English answer from {len(rows)} redacted DB row(s)...",
+                )
                 raw_answer = await self.llm.ainvoke_text(system, user, stage="grounded_answer")
                 answer, used_fallback = verify_and_ground_answer(raw_answer, rows, redacted_q)
                 if used_fallback:

@@ -160,7 +160,13 @@ def validate_and_rewrite_sql(
                 continue
             ctbl = (col.table or "").strip().lower()
             cname = (col.name or "").strip().lower()
-            if ctbl and ctbl in alias_map:
+            if ctbl:
+                if ctbl not in alias_map:
+                    return (
+                        False,
+                        "",
+                        f"Invalid table/alias '{col.table}' in '{col.table}.{cname}': use only the table's alias (or exact unaliased table name) from FROM/JOIN.",
+                    )
                 real_tbl = alias_map[ctbl]
                 real_cols = {c.lower() for c in live_schema.get(real_tbl, [])}
                 if cname not in real_cols:

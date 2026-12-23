@@ -83,6 +83,24 @@ def load_policy_config(
         raise RuntimeError(f"Policy config file not found: {path}")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+        tenants_raw = raw.get("tenants") or {}
+        for tid, tcfg in list(tenants_raw.items()):
+            parent_id = (tcfg.get("inherits") or "").strip()
+            if parent_id:
+                parent = tenants_raw.get(parent_id)
+                if not parent:
+                    raise ValueError(f"Tenant '{tid}' inherits unknown parent '{parent_id}'.")
+                merged = dict(parent)
+                merged_kw = list(
+                    dict.fromkeys([*(parent.get("restricted_keywords") or []), *(tcfg.get("restricted_keywords") or [])])
+                )
+                merged_ff = {**(parent.get("forced_filters") or {}), **(tcfg.get("forced_filters") or {})}
+                for k, v in tcfg.items():
+                    if k not in ("inherits", "restricted_keywords", "forced_filters"):
+                        merged[k] = v
+                merged["restricted_keywords"] = merged_kw
+                merged["forced_filters"] = merged_ff
+                tenants_raw[tid] = merged
         parsed = _PolicyConfigModel.model_validate(raw)
     except (json.JSONDecodeError, ValidationError) as exc:
         raise RuntimeError(f"Invalid policy config '{path}': {exc}") from exc

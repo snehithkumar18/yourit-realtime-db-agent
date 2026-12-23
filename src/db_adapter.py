@@ -86,7 +86,11 @@ def _filter_tables(
 ) -> dict[str, list[str]]:
     """Fail-closed policy filter shared by SQLite and PostgreSQL introspection."""
     effective_blocked = get_effective_blocked_columns(policy)
-    required_scope = {k.lower() for k in policy.forced_filters}
+    required_scope = {
+        k.lower()
+        for k in policy.forced_filters
+        if k.lower() not in ("establishment_id", "site_code")
+    }
     scoped: dict[str, list[str]] = {}
     for tbl in sorted(raw_tables):
         tlow = tbl.lower()
@@ -365,6 +369,8 @@ class PostgresAdapter(DatabaseAdapter):
                 await conn.execute("SELECT set_config('app.tenant_id', $1, true)", tenant_val)
                 city_val = policy.forced_filters.get("city", "")
                 await conn.execute("SELECT set_config('app.city', $1, true)", city_val)
+                est_val = policy.forced_filters.get("establishment_id", "")
+                await conn.execute("SELECT set_config('app.establishment_id', $1, true)", est_val)
                 if self._cfg.pg_enforce_db_role:
                     role_name = (policy.db_role or "").strip()
                     if not re.fullmatch(r"[a-z_][a-z0-9_]*", role_name):

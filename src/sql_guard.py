@@ -198,6 +198,43 @@ def validate_and_rewrite_sql(
             tname = tbl.name.lower()
             alias = tbl.alias_or_name
             tbl_cols = {c.lower() for c in live_schema.get(tname, [])}
+            est_id = policy.forced_filters.get("establishment_id")
+            if est_id and tname == "establishments" and "id" in tbl_cols:
+                sel.where(
+                    exp.EQ(
+                        this=exp.Column(this=exp.to_identifier("id"), table=exp.to_identifier(alias)),
+                        expression=exp.Literal.string(est_id),
+                    ),
+                    copy=False,
+                )
+            elif est_id and tname in ("corrective_actions", "privacy_case_registry") and "incident_id" in tbl_cols:
+                sub_sel = exp.select("id").from_("osha_incidents").where(
+                    exp.EQ(
+                        this=exp.Column(this=exp.to_identifier("establishment_id")),
+                        expression=exp.Literal.string(est_id),
+                    )
+                )
+                sel.where(
+                    exp.In(
+                        this=exp.Column(this=exp.to_identifier("incident_id"), table=exp.to_identifier(alias)),
+                        query=sub_sel,
+                    ),
+                    copy=False,
+                )
+            elif est_id and tname == "safety_training_records" and "employee_id" in tbl_cols:
+                sub_sel = exp.select("id").from_("employees").where(
+                    exp.EQ(
+                        this=exp.Column(this=exp.to_identifier("establishment_id")),
+                        expression=exp.Literal.string(est_id),
+                    )
+                )
+                sel.where(
+                    exp.In(
+                        this=exp.Column(this=exp.to_identifier("employee_id"), table=exp.to_identifier(alias)),
+                        query=sub_sel,
+                    ),
+                    copy=False,
+                )
             for col_name, col_val in policy.forced_filters.items():
                 if col_name.lower() in tbl_cols:
                     cond = exp.EQ(

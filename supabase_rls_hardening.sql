@@ -94,3 +94,58 @@ ALTER TABLE public.witness_statements FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS p_witness_deny_all ON public.witness_statements;
 CREATE POLICY p_witness_deny_all ON public.witness_statements
     FOR SELECT USING (false);
+
+-- 7. Site-level isolation RLS (when app.establishment_id is set for site-scoped keys)
+ALTER TABLE public.establishments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.establishments FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS p_establishments_site ON public.establishments;
+CREATE POLICY p_establishments_site ON public.establishments
+    FOR SELECT USING (
+        NULLIF(current_setting('app.establishment_id', true), '') IS NULL
+        OR id = current_setting('app.establishment_id', true)::uuid
+    );
+
+ALTER TABLE public.departments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.departments FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS p_departments_site ON public.departments;
+CREATE POLICY p_departments_site ON public.departments
+    FOR SELECT USING (
+        NULLIF(current_setting('app.establishment_id', true), '') IS NULL
+        OR establishment_id = current_setting('app.establishment_id', true)::uuid
+    );
+
+ALTER TABLE public.osha_300a_summaries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.osha_300a_summaries FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS p_summaries_site ON public.osha_300a_summaries;
+CREATE POLICY p_summaries_site ON public.osha_300a_summaries
+    FOR SELECT USING (
+        NULLIF(current_setting('app.establishment_id', true), '') IS NULL
+        OR establishment_id = current_setting('app.establishment_id', true)::uuid
+    );
+
+ALTER TABLE public.osha_incidents ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.osha_incidents FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS p_incidents_site ON public.osha_incidents;
+CREATE POLICY p_incidents_site ON public.osha_incidents
+    FOR SELECT USING (
+        NULLIF(current_setting('app.establishment_id', true), '') IS NULL
+        OR establishment_id = current_setting('app.establishment_id', true)::uuid
+    );
+
+ALTER TABLE public.chemical_inventory ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.chemical_inventory FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS p_chemicals_site ON public.chemical_inventory;
+CREATE POLICY p_chemicals_site ON public.chemical_inventory
+    FOR SELECT USING (
+        NULLIF(current_setting('app.establishment_id', true), '') IS NULL
+        OR establishment_id = current_setting('app.establishment_id', true)::uuid
+    );
+
+ALTER TABLE public.site_inspections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.site_inspections FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS p_inspections_site ON public.site_inspections;
+CREATE POLICY p_inspections_site ON public.site_inspections
+    FOR SELECT USING (
+        NULLIF(current_setting('app.establishment_id', true), '') IS NULL
+        OR establishment_id = current_setting('app.establishment_id', true)::uuid
+    );

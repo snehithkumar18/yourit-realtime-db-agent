@@ -131,25 +131,29 @@
           "type": "text",
           "means": "dept id",
           "also_called": [],
-          "approved": false
+          "approved": false,
+          "removed": true
         },
         "tenant_id": {
           "type": "text",
           "means": "tenant id",
           "also_called": [],
-          "approved": false
+          "approved": false,
+          "removed": true
         },
         "head_doctor": {
           "type": "text",
           "means": "head doctor",
           "also_called": [],
-          "approved": false
+          "approved": false,
+          "removed": true
         },
         "floor": {
           "type": "text",
           "means": "floor",
           "also_called": [],
-          "approved": false
+          "approved": false,
+          "removed": true
         }
       },
       "samples": [
@@ -182,7 +186,8 @@
         "employee_id": {
           "type": "uuid",
           "means": "Employee UUID (NULL for privacy concern cases).",
-          "also_called": []
+          "also_called": [],
+          "removed": true
         },
         "case_number": {
           "type": "text",
@@ -294,6 +299,24 @@
           "also_called": [
             "case status"
           ]
+        },
+        "incident_time": {
+          "type": "time without time zone",
+          "means": "incident time",
+          "also_called": [],
+          "approved": false
+        },
+        "treating_physician_name": {
+          "type": "text",
+          "means": "treating physician name",
+          "also_called": [],
+          "approved": false
+        },
+        "medical_facility_name": {
+          "type": "text",
+          "means": "medical facility name",
+          "also_called": [],
+          "approved": false
         }
       },
       "samples": [
@@ -458,6 +481,12 @@
           "also_called": [
             "state"
           ]
+        },
+        "assigned_to": {
+          "type": "uuid",
+          "means": "assigned to",
+          "also_called": [],
+          "approved": false
         }
       },
       "samples": [
@@ -682,6 +711,12 @@
           "also_called": [
             "certificate"
           ]
+        },
+        "employee_id": {
+          "type": "uuid",
+          "means": "employee id",
+          "also_called": [],
+          "approved": false
         }
       },
       "samples": [
@@ -751,6 +786,42 @@
           "also_called": [
             "ssn"
           ]
+        },
+        "sex": {
+          "type": "text",
+          "means": "sex",
+          "also_called": [],
+          "approved": false
+        },
+        "date_of_birth": {
+          "type": "date",
+          "means": "date of birth",
+          "also_called": [],
+          "approved": false
+        },
+        "personal_email": {
+          "type": "text",
+          "means": "personal email",
+          "also_called": [],
+          "approved": false
+        },
+        "phone_number": {
+          "type": "text",
+          "means": "phone number",
+          "also_called": [],
+          "approved": false
+        },
+        "home_address": {
+          "type": "text",
+          "means": "home address",
+          "also_called": [],
+          "approved": false
+        },
+        "emergency_contact_info": {
+          "type": "text",
+          "means": "emergency contact info",
+          "also_called": [],
+          "approved": false
         }
       },
       "samples": [
@@ -850,6 +921,84 @@
             "description",
             "cause"
           ]
+        },
+        "id": {
+          "type": "uuid",
+          "means": "id",
+          "also_called": [],
+          "approved": false
+        },
+        "incident_date": {
+          "type": "date",
+          "means": "incident date",
+          "also_called": [],
+          "approved": false
+        },
+        "location_on_site": {
+          "type": "text",
+          "means": "location on site",
+          "also_called": [],
+          "approved": false
+        },
+        "is_privacy_case": {
+          "type": "boolean",
+          "means": "is privacy case",
+          "also_called": [],
+          "approved": false
+        },
+        "is_recordable": {
+          "type": "boolean",
+          "means": "is recordable",
+          "also_called": [],
+          "approved": false
+        },
+        "injury_classification": {
+          "type": "text",
+          "means": "injury classification",
+          "also_called": [],
+          "approved": false
+        },
+        "outcome": {
+          "type": "text",
+          "means": "outcome",
+          "also_called": [],
+          "approved": false
+        },
+        "days_away_from_work": {
+          "type": "integer",
+          "means": "days away from work",
+          "also_called": [],
+          "approved": false
+        },
+        "days_on_job_transfer": {
+          "type": "integer",
+          "means": "days on job transfer",
+          "also_called": [],
+          "approved": false
+        },
+        "status": {
+          "type": "text",
+          "means": "status",
+          "also_called": [],
+          "approved": false
+        },
+        "object_or_substance": {
+          "type": "text",
+          "means": "object or substance",
+          "also_called": [],
+          "approved": false
+        },
+        "er_treatment": {
+          "type": "boolean",
+          "means": "er treatment",
+          "also_called": [],
+          "approved": false
+        },
+        "hospitalized_overnight": {
+          "type": "boolean",
+          "means": "hospitalized overnight",
+          "also_called": [],
+          "approved": false
         }
       },
       "samples": [
@@ -891,6 +1040,30 @@
           "type": "text",
           "means": "Pending, In Progress, Completed, Overdue.",
           "also_called": []
+        },
+        "id": {
+          "type": "uuid",
+          "means": "id",
+          "also_called": [],
+          "approved": false
+        },
+        "description": {
+          "type": "text",
+          "means": "description",
+          "also_called": [],
+          "approved": false
+        },
+        "due_date": {
+          "type": "date",
+          "means": "due date",
+          "also_called": [],
+          "approved": false
+        },
+        "completed_date": {
+          "type": "date",
+          "means": "completed date",
+          "also_called": [],
+          "approved": false
         }
       },
       "samples": [
@@ -926,6 +1099,66 @@
           "also_called": [
             "ssn"
           ]
+        },
+        "id": {
+          "type": "uuid",
+          "means": "id",
+          "also_called": [],
+          "approved": false
+        },
+        "establishment_id": {
+          "type": "uuid",
+          "means": "establishment id",
+          "also_called": [],
+          "approved": false
+        },
+        "job_title": {
+          "type": "text",
+          "means": "job title",
+          "also_called": [],
+          "approved": false
+        },
+        "department": {
+          "type": "text",
+          "means": "department",
+          "also_called": [],
+          "approved": false
+        },
+        "hire_date": {
+          "type": "date",
+          "means": "hire date",
+          "also_called": [],
+          "approved": false
+        },
+        "sex": {
+          "type": "text",
+          "means": "sex",
+          "also_called": [],
+          "approved": false
+        },
+        "date_of_birth": {
+          "type": "date",
+          "means": "date of birth",
+          "also_called": [],
+          "approved": false
+        },
+        "personal_email": {
+          "type": "text",
+          "means": "personal email",
+          "also_called": [],
+          "approved": false
+        },
+        "phone_number": {
+          "type": "text",
+          "means": "phone number",
+          "also_called": [],
+          "approved": false
+        },
+        "home_address": {
+          "type": "text",
+          "means": "home address",
+          "also_called": [],
+          "approved": false
         }
       },
       "samples": [

@@ -257,6 +257,7 @@ class PostgresAdapter(DatabaseAdapter):
                 min_size=self._cfg.pg_pool_min_size,
                 max_size=self._cfg.pg_pool_max_size,
                 timeout=self._cfg.sql_timeout_s,
+                max_inactive_connection_lifetime=30.0,
             )
         if self._cfg.pg_introspect_url and self._introspect_pool is None:
             self._introspect_pool = await asyncpg.create_pool(
@@ -264,6 +265,7 @@ class PostgresAdapter(DatabaseAdapter):
                 min_size=1,
                 max_size=3,
                 timeout=self._cfg.sql_timeout_s,
+                max_inactive_connection_lifetime=30.0,
             )
 
     async def startup_check(self) -> None:

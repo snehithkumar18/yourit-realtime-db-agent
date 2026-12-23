@@ -104,7 +104,7 @@ class MultiLLMRouter:
     def __init__(self, on_telemetry: TelemetryHook = None) -> None:
         self.on_telemetry = on_telemetry
         self._local = (
-            _LocalOpenAICompatLLM(settings.local_llm_base_url, settings.local_llm_model, timeout_s=120.0)
+            _LocalOpenAICompatLLM(settings.local_llm_base_url, settings.local_llm_model, timeout_s=180.0)
             if settings.local_llm_enabled
             else None
         )

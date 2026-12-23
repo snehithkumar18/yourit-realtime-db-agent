@@ -130,7 +130,7 @@ class DBAuditLog:
             agg = conn.execute(
                 """
                 SELECT provider, COALESCE(SUM(input_tokens + output_tokens), 0), COALESCE(SUM(estimated_cost_usd), 0)
-                FROM telemetry_events WHERE query_id = ? AND provider IN ('gemini', 'groq')
+                FROM telemetry_events WHERE query_id = ? AND provider IN ('gemini', 'groq', 'local')
                 GROUP BY provider
                 """,
                 (query_id,),

@@ -69,6 +69,9 @@ class Settings:
     )
     demo_mode: bool = os.getenv("DEMO_MODE", "").strip().lower() == "true"
     db_console_enabled: bool = os.getenv("DB_CONSOLE_ENABLED", "false").strip().lower() == "true"
+    local_llm_enabled: bool = os.getenv("LOCAL_LLM_ENABLED", "false").strip().lower() == "true"
+    local_llm_base_url: str = os.getenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1").strip()
+    local_llm_model: str = os.getenv("LOCAL_LLM_MODEL", "llama3.1:8b").strip()
 
     @property
     def active_backend(self) -> str:

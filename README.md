@@ -49,3 +49,12 @@ When connected to **Supabase (PostgreSQL)** via `DATABASE_URL` + `PG_REDACTOR_UR
 - **`osha_standard_user` (Normal Employee):** Accesses 10 operational OSHA tables & views (`establishments`, `departments` without budget, `osha_300a_summaries`, `corrective_actions`, `osha_incidents`, `chemical_inventory`, `site_inspections`, `safety_training_records`, `v_osha_300_public`, `v_corrective_actions_public`). `employees`, `privacy_case_registry`, payroll, medical records, and witness statements are blocked at both the API/AST layer and PostgreSQL RLS. Free-text `injury_description` values are automatically PII-redacted (`[REDACTED_NAME]`, `[REDACTED_PHONE]`).
 - **`osha_manager` (Manager):** Accesses 11 tables/views — adds `departments.budget_annual_usd` and work-only `employees` columns (`employee_code`, `full_name`, `job_title`, `department`, `hire_date`), while keeping personal PII (`ssn`, `home_address`, `phone_number`, `personal_email`, `date_of_birth`), payroll, medical records, witness statements, and `privacy_case_registry` strictly blocked.
 - **`osha_hr_admin` (Top Management / HR Admin):** Accesses all 16 OSHA tables & views via `app.tenant_id = 'osha_hr_admin'` RLS, with `ssn_encrypted_or_raw` masked as `***-**-XXXX` and all write operations (`DELETE`/`UPDATE`/`DROP`) blocked.
+
+## Offline / Local LLM Mode (Zero External Internet Calls)
+For air-gapped or strict PHI environments where questions/schemas must never leave the local machine:
+```env
+LOCAL_LLM_ENABLED=true
+LOCAL_LLM_BASE_URL=http://127.0.0.1:11434/v1
+LOCAL_LLM_MODEL=llama3.1:8b
+```
+When `LOCAL_LLM_ENABLED=true`, `MultiLLMRouter` routes all SQL generation and answer formatting exclusively to your local OpenAI-compatible runtime (e.g. Ollama) at `$0.00` cost with zero calls to Gemini or Groq.

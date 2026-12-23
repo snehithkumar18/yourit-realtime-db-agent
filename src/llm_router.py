@@ -9,7 +9,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional, TypeVar
 
-from langchain_core.messages import HumanMessage, SystemMessage
+import httpx
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
 from pydantic import BaseModel
@@ -26,11 +27,51 @@ _PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "groq:openai/gpt-oss-20b": (0.17, 0.36),
     "gemini": (0.30, 2.50),
     "groq": (0.33, 0.71),
+    "local": (0.0, 0.0),
 }
 
 
+class _LocalOpenAICompatLLM:
+    """Offline OpenAI-compatible HTTP client (Ollama / LM Studio / vLLM) for zero-internet PHI deployments."""
+
+    def __init__(self, base_url: str, model: str, timeout_s: float = 60.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.timeout_s = timeout_s
+
+    def with_structured_output(self, schema: type[T], include_raw: bool = True):
+        raise NotImplementedError("Use JSON fallback for local OpenAI-compatible endpoint.")
+
+    async def ainvoke(self, messages: list[Any]) -> AIMessage:
+        payload_msgs = []
+        for m in messages:
+            role = "system" if isinstance(m, SystemMessage) else "user"
+            payload_msgs.append({"role": role, "content": str(m.content)})
+        async with httpx.AsyncClient(timeout=self.timeout_s) as client:
+            resp = await client.post(
+                f"{self.base_url}/chat/completions",
+                json={"model": self.model, "messages": payload_msgs, "temperature": 0.0},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        content = data["choices"][0]["message"]["content"]
+        usage = data.get("usage") or {}
+        return AIMessage(
+            content=content,
+            usage_metadata={
+                "input_tokens": int(usage.get("prompt_tokens") or 0),
+                "output_tokens": int(usage.get("completion_tokens") or 0),
+                "total_tokens": int(usage.get("total_tokens") or 0),
+            },
+        )
+
+
 def _estimate_cost(provider_name: str, in_tok: int, out_tok: int) -> float:
-    family = "gemini" if provider_name.startswith("gemini") else "groq"
+    family = (
+        "local"
+        if provider_name.startswith("local")
+        else ("gemini" if provider_name.startswith("gemini") else "groq")
+    )
     in_rate, out_rate = _PRICING_PER_1M.get(provider_name) or _PRICING_PER_1M.get(family, (0.33, 0.71))
     return (in_tok * in_rate + out_tok * out_rate) / 1_000_000.0
 
@@ -57,6 +98,11 @@ class MultiLLMRouter:
 
     def __init__(self, on_telemetry: TelemetryHook = None) -> None:
         self.on_telemetry = on_telemetry
+        self._local = (
+            _LocalOpenAICompatLLM(settings.local_llm_base_url, settings.local_llm_model)
+            if settings.local_llm_enabled
+            else None
+        )
         self._gemini = (
             ChatGoogleGenerativeAI(
                 model=settings.gemini_model,
@@ -85,13 +131,18 @@ class MultiLLMRouter:
         self._cooldown_until: dict[str, float] = {}
 
     def _providers(self):
+        if settings.local_llm_enabled:
+            local_llm = self._local or _LocalOpenAICompatLLM(
+                settings.local_llm_base_url, settings.local_llm_model
+            )
+            return [(f"local:{settings.local_llm_model}", local_llm)]
         now = time.monotonic()
         providers = []
         if self._gemini is not None:
             providers.append((f"gemini:{settings.gemini_model}", self._gemini))
         providers.extend(self._groq_models)
         if not providers:
-            raise RuntimeError("Set GEMINI_API_KEY and/or GROQ_API_KEY in .env.")
+            raise RuntimeError("Set GEMINI_API_KEY and/or GROQ_API_KEY or LOCAL_LLM_ENABLED=true in .env.")
         healthy = [p for p in providers if self._cooldown_until.get(p[0], 0.0) <= now]
         return healthy if healthy else providers
 

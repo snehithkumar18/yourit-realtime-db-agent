@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -10,9 +11,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.governance import get_policy
-from src.pii_redactor import PIIRedactor
-from src.sql_guard import extract_result_source_columns, validate_and_rewrite_sql
+from src.governance import get_policy  # noqa: E402
+from src.pii_redactor import PIIRedactor  # noqa: E402
+from src.sql_guard import extract_result_source_columns, validate_and_rewrite_sql  # noqa: E402
 
 
 # --- Fix 1: Mask SSNs & redact free text by SOURCE column; reject functions on sensitive columns ---
@@ -121,7 +122,6 @@ def test_postgres_osha_rls_when_configured() -> None:
     dsn = os.getenv("TEST_POSTGRES_ADMIN_URL", "").strip()
     if not dsn:
         pytest.skip("Set TEST_POSTGRES_ADMIN_URL to run PostgreSQL OSHA hardening tests.")
-    import asyncio
     import asyncpg
 
     async def _check() -> None:
@@ -142,3 +142,9 @@ def test_db_console_disabled_and_no_reference_repo() -> None:
     assert not (root / "reference_repo").exists(), "reference_repo/ must be removed from delivery"
     env_example = (root / ".env.example").read_text(encoding="utf-8")
     assert "DB_CONSOLE_ENABLED=false" in env_example
+
+
+def test_each_osha_role_maps_to_least_privilege_db_role() -> None:
+    assert get_policy("osha_standard_user").db_role == "osha_standard_ro"
+    assert get_policy("osha_manager").db_role == "osha_manager_ro"
+    assert get_policy("osha_hr_admin").db_role == "osha_hr_admin_ro"

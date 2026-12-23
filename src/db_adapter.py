@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import sqlite3
 import time
 from abc import ABC, abstractmethod
@@ -364,6 +365,11 @@ class PostgresAdapter(DatabaseAdapter):
                 await conn.execute("SELECT set_config('app.tenant_id', $1, true)", tenant_val)
                 city_val = policy.forced_filters.get("city", "")
                 await conn.execute("SELECT set_config('app.city', $1, true)", city_val)
+                if self._cfg.pg_enforce_db_role:
+                    role_name = (policy.db_role or "").strip()
+                    if not re.fullmatch(r"[a-z_][a-z0-9_]*", role_name):
+                        raise PermissionError(f"Missing or invalid db_role for tenant '{policy.tenant_id}'.")
+                    await conn.execute(f'SET LOCAL ROLE "{role_name}"')
 
                 cur = await conn.cursor(sql)
                 recs = await cur.fetch(self._cfg.max_rows_limit + 1)

@@ -24,6 +24,13 @@ BEGIN
 END $$;
 
 GRANT USAGE ON SCHEMA public TO osha_standard_ro, osha_manager_ro, osha_hr_admin_ro;
+-- Allow the connection role (agent_ro) to SET LOCAL ROLE into each verified app role (never vice versa)
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_ro') THEN
+        GRANT osha_standard_ro, osha_manager_ro, osha_hr_admin_ro TO agent_ro;
+    END IF;
+END $$;
 
 -- 2. Set security_invoker = true on all views so caller RLS & column grants apply
 ALTER VIEW IF EXISTS public.v_osha_300_public SET (security_invoker = true);

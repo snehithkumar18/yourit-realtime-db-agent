@@ -54,6 +54,7 @@ class Settings:
     pg_redactor_url: str = os.getenv("PG_REDACTOR_URL", "").strip()
     pg_lock_timeout_ms: int = int(os.getenv("PG_LOCK_TIMEOUT_MS", "2000"))
     pg_idle_in_tx_timeout_ms: int = int(os.getenv("PG_IDLE_IN_TX_TIMEOUT_MS", "10000"))
+    pg_enforce_db_role: bool = os.getenv("PG_ENFORCE_DB_ROLE", "false").strip().lower() == "true"
     audit_store_raw_question: bool = os.getenv("AUDIT_STORE_RAW_QUESTION", "false").strip().lower() == "true"
     audit_retention_days: int = int(os.getenv("AUDIT_RETENTION_DAYS", "30"))
     escalation_webhook_url: str = os.getenv("ESCALATION_WEBHOOK_URL", "").strip()

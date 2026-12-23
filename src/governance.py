@@ -36,6 +36,7 @@ class _TenantPolicyModel(BaseModel):
     redacted_columns: list[str] = Field(default_factory=list)
     restricted_keywords: list[str] = Field(default_factory=list)
     forced_filters: dict[str, str] = Field(default_factory=dict)
+    db_role: str = Field(default="")
 
     @model_validator(mode="after")
     def _validate_scope_mode(self) -> "_TenantPolicyModel":
@@ -70,6 +71,7 @@ class TenantPolicy:
     exempt_global_blocked: set[str] = field(default_factory=set)
     masked_columns: dict[str, str] = field(default_factory=dict)
     redacted_columns: set[str] = field(default_factory=set)
+    db_role: str = ""
 
 
 def load_policy_config(
@@ -114,6 +116,7 @@ def load_policy_config(
             exempt_global_blocked={c.strip().lower() for c in tm.exempt_global_blocked if c.strip()},
             masked_columns={k.strip().lower(): v.strip().lower() for k, v in tm.masked_columns.items() if k.strip()},
             redacted_columns={c.strip().lower() for c in tm.redacted_columns if c.strip()},
+            db_role=tm.db_role.strip(),
         )
     return global_blocked, sensitive_terms, policies
 

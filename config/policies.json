@@ -84,6 +84,7 @@
     },
     "osha_standard_user": {
       "display_name": "OSHA Tracker (Standard User)",
+      "db_role": "osha_standard_ro",
       "description": "OSHA Form 300/300A, CAPA, chemical inventory, inspections & training analytics. Employee PII, payroll, medical records, witness statements, and privacy_case_registry are strictly blocked; free-text injury descriptions are PII-redacted.",
       "scope_mode": "role_tables",
       "allowed_tables": [
@@ -177,6 +178,7 @@
     },
     "osha_manager": {
       "display_name": "OSHA Tracker (Manager)",
+      "db_role": "osha_manager_ro",
       "description": "Department manager access: operational OSHA data + department budgets. Employee PII, payroll, medical records, witness statements, and privacy_case_registry are strictly blocked.",
       "scope_mode": "role_tables",
       "allowed_tables": [
@@ -269,6 +271,7 @@
     },
     "osha_hr_admin": {
       "display_name": "OSHA Tracker (HR Admin)",
+      "db_role": "osha_hr_admin_ro",
       "description": "OSHA HR compliance access: operational OSHA data + employees (with SSNs masked as ***-**-XXXX) + privacy_case_registry. Payroll, medical records, and witness statements are strictly blocked.",
       "scope_mode": "role_tables",
       "allowed_tables": [

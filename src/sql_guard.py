@@ -151,7 +151,7 @@ def validate_and_rewrite_sql(
                     )
 
     for sel in stmt.find_all(exp.Select):
-        sel_tables = [t for t in sel.find_all(exp.Table) if t.name]
+        sel_tables = [t for t in sel.find_all(exp.Table) if t.name and t.find_ancestor(exp.Select) is sel]
         if not sel_tables:
             continue
         alias_map = {t.alias_or_name.lower(): t.name.lower() for t in sel_tables}
@@ -196,7 +196,7 @@ def validate_and_rewrite_sql(
                     )
 
     for sel in stmt.find_all(exp.Select):
-        sel_tables = [t for t in sel.find_all(exp.Table) if t.name]
+        sel_tables = [t for t in sel.find_all(exp.Table) if t.name and t.find_ancestor(exp.Select) is sel]
         if not sel_tables:
             continue
 
